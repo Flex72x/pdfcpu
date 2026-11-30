@@ -189,3 +189,60 @@ func writeTagged(h hash.Hash, tag byte, b []byte) {
 	h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(b))))
 	h.Write(b)
 }
+
+// EncodedObjectIndex narrows deduplication to the objects that can compare
+// equal. Encoded stream bytes must match even for an inexact fingerprint.
+type EncodedObjectIndex struct {
+	byHash, inexactByHash map[[sha256.Size]byte][]int
+	byFingerprint         map[encodedObjectKey][]int
+	order                 map[int]int
+}
+
+type encodedObjectKey struct {
+	content, dict [sha256.Size]byte
+}
+
+func (idx *EncodedObjectIndex) Register(h [sha256.Size]byte, fp ObjectFingerprint, number int) {
+	if idx.order == nil {
+		idx.byHash = map[[sha256.Size]byte][]int{}
+		idx.byFingerprint = map[encodedObjectKey][]int{}
+		idx.inexactByHash = map[[sha256.Size]byte][]int{}
+		idx.order = map[int]int{}
+	}
+	idx.order[number] = len(idx.order)
+	idx.byHash[h] = append(idx.byHash[h], number)
+	if fp.Exact {
+		key := encodedObjectKey{h, fp.Sum}
+		idx.byFingerprint[key] = append(idx.byFingerprint[key], number)
+		return
+	}
+	idx.inexactByHash[h] = append(idx.inexactByHash[h], number)
+}
+
+// Candidates returns the possible matches in registration order. A caller
+// still compares the full objects, including on a hash collision.
+func (idx *EncodedObjectIndex) Candidates(h [sha256.Size]byte, fp ObjectFingerprint) []int {
+	if !fp.Exact {
+		return idx.byHash[h]
+	}
+	exact, inexact := idx.byFingerprint[encodedObjectKey{h, fp.Sum}], idx.inexactByHash[h]
+	if len(inexact) == 0 {
+		return exact
+	}
+	merged := make([]int, 0, len(exact)+len(inexact))
+	for len(exact) > 0 && len(inexact) > 0 {
+		if idx.order[exact[0]] < idx.order[inexact[0]] {
+			merged, exact = append(merged, exact[0]), exact[1:]
+		} else {
+			merged, inexact = append(merged, inexact[0]), inexact[1:]
+		}
+	}
+	return append(append(merged, exact...), inexact...)
+}
+
+type StreamDedupIndex struct {
+	Index      EncodedObjectIndex
+	Streams    map[int]*types.StreamDict
+	BySize     map[int64][]int
+	FileBySize map[int64][]int
+}

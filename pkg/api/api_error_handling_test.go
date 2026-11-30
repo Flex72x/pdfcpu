@@ -2982,8 +2982,6 @@ func TestPublicOptimizeContextErrorsIncludeLowerPhaseContext(t *testing.T) {
 		DuplicateImages:      map[int]*model.DuplicateImageObject{},
 		DuplicateImageObjs:   types.IntSet{},
 		DuplicateInfoObjects: types.IntSet{},
-		ContentStreamCache:   map[int]*types.StreamDict{},
-		FormStreamCache:      map[int]*types.StreamDict{},
 		Cache:                map[int]bool{},
 	}
 	ctx.Conf.OptimizeResourceDicts = false

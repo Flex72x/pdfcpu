@@ -57,7 +57,7 @@ func TestContentStreamDeduplicationPreservesFileSources(t *testing.T) {
 			if fileBacked {
 				candidate.Raw, candidate.RawSource = nil, source
 			}
-			ctx.Optimize.ContentStreamCache[100] = original
+			seedDedupStream(t, ctx, optimizeContentStreamUsage, original)
 			ctx.Table[100] = model.NewXRefTableEntryGen0(*original)
 			generation := 7
 			ctx.Table[100].Generation = &generation

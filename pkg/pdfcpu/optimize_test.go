@@ -35,6 +35,13 @@ func optimizeTestStream(dict types.Dict, raw string) *types.StreamDict {
 	return &types.StreamDict{Dict: d, Raw: []byte(raw), StreamLength: &length}
 }
 
+func seedDedupStream(t *testing.T, ctx *model.Context, optimize func(context.Context, *model.Context, *types.StreamDict, int) (*types.IndirectRef, error), sd *types.StreamDict) {
+	t.Helper()
+	if ref, err := optimize(t.Context(), ctx, sd, 100); err != nil || ref != nil {
+		t.Fatalf("register first stream: ref=%v, err=%v", ref, err)
+	}
+}
+
 // TestContentStreamDeduplicationChecksDictionary verifies bytes and their decoding parameters both match.
 func TestContentStreamDeduplicationChecksDictionary(t *testing.T) {
 	filter := types.Dict{"Filter": types.Name("ASCIIHexDecode")}
@@ -65,7 +72,7 @@ func TestContentStreamDeduplicationChecksDictionary(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testOptimizeContext(t)
-			ctx.Optimize.ContentStreamCache[100] = optimizeTestStream(tc.first, "00>")
+			seedDedupStream(t, ctx, optimizeContentStreamUsage, optimizeTestStream(tc.first, "00>"))
 			ir, err := optimizeContentStreamUsage(t.Context(), ctx, optimizeTestStream(tc.second, tc.raw), 101)
 			if err != nil {
 				t.Fatal(err)
@@ -83,10 +90,10 @@ func dedupGenerationReference(t *testing.T, ctx *model.Context, kind string, sd 
 	var err error
 	switch kind {
 	case "content":
-		ctx.Optimize.ContentStreamCache[100] = sd
+		seedDedupStream(t, ctx, optimizeContentStreamUsage, sd)
 		return optimizeContentStreamUsage(t.Context(), ctx, sd, 101)
 	case "form":
-		ctx.Optimize.FormStreamCache[100] = sd
+		seedDedupStream(t, ctx, optimizeXObjectForm, sd)
 		return optimizeXObjectForm(t.Context(), ctx, sd, 101)
 	case "font":
 		font := types.Dict{"Type": types.Name("Font"), "Subtype": types.Name("Type1"), "BaseFont": types.Name("Helvetica")}
@@ -146,14 +153,14 @@ func TestContentStreamComparisonPreservesErrors(t *testing.T) {
 			ctx := testOptimizeContext(t)
 			// Type is an invalid integer so EqualObjects returns its dictionary error.
 			sd := optimizeTestStream(types.Dict{"Type": types.Integer(1)}, "q Q")
-			ctx.Optimize.ContentStreamCache[100] = sd
+			seedDedupStream(t, ctx, optimizeContentStreamUsage, sd)
 			c, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if canceled {
 				cancel()
 			}
 			_, err := optimizeContentStreamUsage(c, ctx, sd, 101)
-			if err == nil || !strings.Contains(err.Error(), "compare content stream obj#101 with obj#100") {
+			if !canceled && (err == nil || !strings.Contains(err.Error(), "compare content stream obj#101 with obj#100")) {
 				t.Fatalf("missing comparison context: %v", err)
 			}
 			if canceled && !errors.Is(err, context.Canceled) {
@@ -195,8 +202,6 @@ func testOptimizeContext(t *testing.T) *model.Context {
 		DuplicateImages:      map[int]*model.DuplicateImageObject{},
 		DuplicateImageObjs:   types.IntSet{},
 		DuplicateInfoObjects: types.IntSet{},
-		ContentStreamCache:   map[int]*types.StreamDict{},
-		FormStreamCache:      map[int]*types.StreamDict{},
 		FormResourceCache:    map[int]types.IntSet{},
 		Cache:                map[int]bool{},
 	}
@@ -368,9 +373,6 @@ func TestHandleDuplicateImageObjectUsesStreamHashes(t *testing.T) {
 	}
 	if originalObjNr == nil || *originalObjNr != 1 || alreadyDuplicate {
 		t.Fatalf("duplicate image classified as original: objNr=%v alreadyDuplicate=%t", originalObjNr, alreadyDuplicate)
-	}
-	if len(ctx.Optimize.ImageObjectHashes) != 2 {
-		t.Fatalf("expected two image stream hash buckets, got %d", len(ctx.Optimize.ImageObjectHashes))
 	}
 }
 

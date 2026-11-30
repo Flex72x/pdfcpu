@@ -49,13 +49,14 @@ type Box struct {
 
 // PageBoundaries represent the defined PDF page boundaries.
 type PageBoundaries struct {
-	Media       *Box   `json:"mediaBox,omitempty"`
-	Crop        *Box   `json:"cropBox,omitempty"`
-	Trim        *Box   `json:"trimBox,omitempty"`
-	Bleed       *Box   `json:"bleedBox,omitempty"`
-	Art         *Box   `json:"artBox,omitempty"`
-	Rot         int    `json:"rot"` // The effective page rotation.
-	Orientation string `json:"orient"`
+	Media       *Box    `json:"mediaBox,omitempty"`
+	Crop        *Box    `json:"cropBox,omitempty"`
+	Trim        *Box    `json:"trimBox,omitempty"`
+	Bleed       *Box    `json:"bleedBox,omitempty"`
+	Art         *Box    `json:"artBox,omitempty"`
+	Rot         int     `json:"rot"` // The effective page rotation.
+	UserUnit    float64 `json:"-"`   // Size in points of a user space unit.
+	Orientation string  `json:"orient"`
 }
 
 // SelectAll selects all page boundaries.

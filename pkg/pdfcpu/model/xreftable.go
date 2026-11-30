@@ -3064,33 +3064,13 @@ func (xRefTable *XRefTable) collectPageBoundariesForPage(d types.Dict, pb []Page
 	}
 
 	pb[p].Rot = rot
-
-	return nil
-}
-
-func (xRefTable *XRefTable) collectMediaBoxAndCropBox(d types.Dict, inhMediaBox, inhCropBox **types.Rectangle) error {
-	obj, found := d.Find("MediaBox")
-	if found {
-		a, err := xRefTable.DereferenceArray(obj)
-		if err != nil {
-			return fmt.Errorf("MediaBox: dereference array: %w", err)
-		}
-		if *inhMediaBox, err = rect(xRefTable, a); err != nil {
-			return fmt.Errorf("MediaBox: rectangle: %w", err)
-		}
-		*inhCropBox = nil
-	}
-
-	obj, found = d.Find("CropBox")
-	if found {
-		a, err := xRefTable.DereferenceArray(obj)
-		if err != nil {
-			return fmt.Errorf("CropBox: dereference array: %w", err)
-		}
-		if *inhCropBox, err = rect(xRefTable, a); err != nil {
-			return fmt.Errorf("CropBox: rectangle: %w", err)
+	pb[p].UserUnit = 1
+	if obj, found := d.Find("UserUnit"); found {
+		if unit, err := xRefTable.DereferenceNumber(obj); err == nil && unit > 0 && !math.IsInf(unit, 0) {
+			pb[p].UserUnit = unit
 		}
 	}
+
 	return nil
 }
 
@@ -3098,7 +3078,7 @@ func (xRefTable *XRefTable) collectPageBoundariesForPageTreeKids(
 	c context.Context,
 	parentObjNr int,
 	kids types.Array,
-	inhMediaBox, inhCropBox **types.Rectangle,
+	inhMediaBox, inhCropBox *types.Rectangle,
 	pb []PageBoundaries,
 	r int,
 	p *int,
@@ -3208,7 +3188,7 @@ func (xRefTable *XRefTable) pageTreeNodeRotation(d types.Dict, objNr, inherited 
 func (xRefTable *XRefTable) collectPageBoundariesForPageTree(
 	c context.Context,
 	root *types.IndirectRef,
-	inhMediaBox, inhCropBox **types.Rectangle,
+	inhMediaBox, inhCropBox *types.Rectangle,
 	pb []PageBoundaries,
 	r int,
 	p *int,
@@ -3236,15 +3216,22 @@ func (xRefTable *XRefTable) collectPageBoundariesForPageTree(
 		return err
 	}
 
-	if err := xRefTable.collectMediaBoxAndCropBox(d, inhMediaBox, inhCropBox); err != nil {
-		return fmt.Errorf("page tree obj#%d: %w", objNr, err)
-	}
-
 	if pageType == "Page" {
-		if err := xRefTable.collectPageBoundariesForPage(d, pb, *inhMediaBox, *inhCropBox, r, *p); err != nil {
+		if err := xRefTable.collectPageBoundariesForPage(d, pb, inhMediaBox, inhCropBox, r, *p); err != nil {
 			return fmt.Errorf("page %d: %w", *p+1, err)
 		}
 		return nil
+	}
+
+	if media, err := xRefTable.resolvePageBoundary(d, "MediaBox"); err != nil {
+		return fmt.Errorf("page tree obj#%d: %w", objNr, err)
+	} else if media != nil {
+		inhMediaBox = media
+	}
+	if crop, err := xRefTable.resolvePageBoundary(d, "CropBox"); err != nil {
+		return fmt.Errorf("page tree obj#%d: %w", objNr, err)
+	} else if crop != nil {
+		inhCropBox = crop
 	}
 
 	o, found := d.Find("Kids")
@@ -3295,10 +3282,9 @@ func (xRefTable *XRefTable) PageBoundaries(c context.Context, selectedPages type
 
 	i := 0
 	mb := &types.Rectangle{}
-	cb := &types.Rectangle{}
 	pbs := make([]PageBoundaries, xRefTable.PageCount)
 	if err := xRefTable.collectPageBoundariesForPageTree(
-		c, root, &mb, &cb, pbs, 0, &i, selectedPages, 0, NewPageTreeVisit(),
+		c, root, mb, nil, pbs, 0, &i, selectedPages, 0, NewPageTreeVisit(),
 	); err != nil {
 		return nil, fmt.Errorf("page tree: %w", err)
 	}

@@ -43,41 +43,59 @@ func keptObjectIndRef(ctx *model.Context, objNr int) *types.IndirectRef {
 }
 
 func optimizeContentStreamUsage(c context.Context, ctx *model.Context, sd *types.StreamDict, objNr int) (*types.IndirectRef, error) {
-	f := ctx.Optimize.ContentStreamCache
-	if len(f) == 0 {
-		f[objNr] = sd
+	return optimizeStreamUsage(c, ctx, &ctx.Optimize.ContentStreams, "content stream", sd, objNr)
+}
+
+func optimizeStreamUsage(c context.Context, ctx *model.Context, cache *model.StreamDedupIndex, kind string, sd *types.StreamDict, number int) (*types.IndirectRef, error) {
+	if err := contextutil.Check(c); err != nil {
+		return nil, err
+	}
+	if cache.Streams[number] != nil {
 		return nil, nil
 	}
-
-	if f[objNr] != nil {
-		return nil, nil
-	}
-
-	cachedObjNrs := []int{}
-	for objNr, sd1 := range f {
-		if *sd1.StreamLength == *sd.StreamLength {
-			cachedObjNrs = append(cachedObjNrs, objNr)
-		}
-	}
-	if len(cachedObjNrs) == 0 {
-		f[objNr] = sd
-		return nil, nil
-	}
-
-	for _, cachedObjNr := range cachedObjNrs {
-		sd1 := f[cachedObjNr]
-		equal, err := model.EqualObjects(c, *sd, *sd1, ctx.XRefTable, nil)
+	size := sd.RawLength()
+	var digest [sha256.Size]byte
+	var fp model.ObjectFingerprint
+	var candidates [2][]int
+	if sd.RawSource != nil {
+		// Preserve lazy sources: hashing every file-backed stream would add
+		// a full read even if no stream has the same size.
+		candidates[0] = cache.BySize[size]
+	} else {
+		digest = sha256.Sum256(sd.Raw)
+		var err error
+		fp, err = streamObjectFingerprint(c, ctx, sd)
 		if err != nil {
-			return nil, fmt.Errorf("compare content stream obj#%d with obj#%d: %w", objNr, cachedObjNr, err)
+			return nil, err
 		}
-		if equal {
-			ir := keptObjectIndRef(ctx, cachedObjNr)
-			ctx.IncrementRefCount(ir)
-			return ir, nil
+		candidates[0] = cache.Index.Candidates(digest, fp)
+		candidates[1] = cache.FileBySize[size]
+	}
+	for _, group := range candidates {
+		for _, previous := range group {
+			equal, err := model.EqualObjects(c, *sd, *cache.Streams[previous], ctx.XRefTable, nil)
+			if err != nil {
+				return nil, fmt.Errorf("compare %s obj#%d with obj#%d: %w", kind, number, previous, err)
+			}
+			if equal {
+				ref := keptObjectIndRef(ctx, previous)
+				ctx.IncrementRefCount(ref)
+				return ref, nil
+			}
 		}
 	}
-
-	f[objNr] = sd
+	if cache.Streams == nil {
+		cache.Streams = map[int]*types.StreamDict{}
+		cache.BySize = map[int64][]int{}
+		cache.FileBySize = map[int64][]int{}
+	}
+	cache.Streams[number] = sd
+	cache.BySize[size] = append(cache.BySize[size], number)
+	if sd.RawSource != nil {
+		cache.FileBySize[size] = append(cache.FileBySize[size], number)
+	} else {
+		cache.Index.Register(digest, fp, number)
+	}
 	return nil, nil
 }
 
@@ -477,11 +495,10 @@ func optimizeFontResourcesDict(c context.Context, ctx *model.Context, rDict type
 	return nil
 }
 
-// imageFingerprint returns the duplicate lookup fingerprint of an image dict.
-// Errors other than cancellation leave the image inexact, so it is compared
-// exactly as before and EqualObjects reports the error if it matters.
-func imageFingerprint(c context.Context, ctx *model.Context, imageDict *types.StreamDict) (model.ObjectFingerprint, error) {
-	fp, err := model.Fingerprint(c, *imageDict, ctx.XRefTable, ctx.Optimize.ObjectFingerprints)
+// The dictionary fingerprint narrows candidates within the encoded-byte
+// bucket. Fingerprint the dictionary separately to hash the stream only once.
+func streamObjectFingerprint(c context.Context, ctx *model.Context, stream *types.StreamDict) (model.ObjectFingerprint, error) {
+	fp, err := model.Fingerprint(c, stream.Dict, ctx.XRefTable, ctx.Optimize.ObjectFingerprints)
 	if err != nil {
 		if cErr := contextutil.Check(c); cErr != nil {
 			return model.ObjectFingerprint{}, cErr
@@ -491,63 +508,24 @@ func imageFingerprint(c context.Context, ctx *model.Context, imageDict *types.St
 	return fp, nil
 }
 
-// registerImageCandidate adds a non-duplicate image to the duplicate lookup index.
-func registerImageCandidate(ctx *model.Context, h [sha256.Size]byte, fp model.ObjectFingerprint, objNr int) {
-	o := ctx.Optimize
-	o.ImageObjectOrder[objNr] = len(o.ImageObjectOrder)
-	o.ImageObjectHashes[h] = append(o.ImageObjectHashes[h], objNr)
-	if fp.Exact {
-		o.ImageObjectKeys[fp.Sum] = append(o.ImageObjectKeys[fp.Sum], objNr)
-		return
-	}
-	o.InexactImageHashes[h] = append(o.InexactImageHashes[h], objNr)
-}
-
-// imageCandidates returns, in registration order, the registered images that
-// can equal an image with stream hash h and fingerprint fp: the whole stream
-// hash bucket for an inexact image, otherwise images with the same fingerprint
-// plus the inexact images of the bucket.
-func imageCandidates(ctx *model.Context, h [sha256.Size]byte, fp model.ObjectFingerprint) []int {
-	o := ctx.Optimize
-	if !fp.Exact {
-		return o.ImageObjectHashes[h]
-	}
-	exact, inexact := o.ImageObjectKeys[fp.Sum], o.InexactImageHashes[h]
-	if len(inexact) == 0 {
-		return exact
-	}
-	merged := make([]int, 0, len(exact)+len(inexact))
-	for len(exact) > 0 && len(inexact) > 0 {
-		if o.ImageObjectOrder[exact[0]] < o.ImageObjectOrder[inexact[0]] {
-			merged, exact = append(merged, exact[0]), exact[1:]
-		} else {
-			merged, inexact = append(merged, inexact[0]), inexact[1:]
-		}
-	}
-	return append(append(merged, exact...), inexact...)
-}
-
 // ensureImageIndex rebuilds the duplicate lookup index from ImageObjects when
 // a caller replaced the optimization context maps.
 func ensureImageIndex(c context.Context, ctx *model.Context) error {
 	o := ctx.Optimize
-	if o.ImageObjectHashes != nil && o.ImageObjectKeys != nil && o.InexactImageHashes != nil && o.ImageObjectOrder != nil {
+	if o.ImageIndex != nil {
 		return nil
 	}
-	o.ImageObjectHashes = map[[sha256.Size]byte][]int{}
-	o.ImageObjectKeys = map[[sha256.Size]byte][]int{}
-	o.InexactImageHashes = map[[sha256.Size]byte][]int{}
-	o.ImageObjectOrder = map[int]int{}
+	o.ImageIndex = &model.EncodedObjectIndex{}
 	if o.ObjectFingerprints == nil {
 		o.ObjectFingerprints = model.FingerprintCache{}
 	}
 	for _, objNr := range slices.Sorted(maps.Keys(o.ImageObjects)) {
 		imageDict := o.ImageObjects[objNr].ImageDict
-		fp, err := imageFingerprint(c, ctx, imageDict)
+		fp, err := streamObjectFingerprint(c, ctx, imageDict)
 		if err != nil {
 			return err
 		}
-		registerImageCandidate(ctx, sha256.Sum256(imageDict.Raw), fp, objNr)
+		o.ImageIndex.Register(sha256.Sum256(imageDict.Raw), fp, objNr)
 	}
 	return nil
 }
@@ -588,11 +566,11 @@ func handleDuplicateImageObject(c context.Context, ctx *model.Context, imageDict
 	// Process image dict, check if this is a duplicate. Only images that can
 	// still be equal are compared, in the order they were registered.
 	h := sha256.Sum256(imageDict.Raw)
-	fp, err := imageFingerprint(c, ctx, imageDict)
+	fp, err := streamObjectFingerprint(c, ctx, imageDict)
 	if err != nil {
 		return nil, false, err
 	}
-	for _, imageObjNr := range imageCandidates(ctx, h, fp) {
+	for _, imageObjNr := range ctx.Optimize.ImageIndex.Candidates(h, fp) {
 		imageObject := ctx.Optimize.ImageObjects[imageObjNr]
 
 		if log.OptimizeEnabled() {
@@ -629,7 +607,7 @@ func handleDuplicateImageObject(c context.Context, ctx *model.Context, imageDict
 		return &imageObjNr, false, nil
 	}
 
-	registerImageCandidate(ctx, h, fp, objNr)
+	ctx.Optimize.ImageIndex.Register(h, fp, objNr)
 	return nil, false, nil
 }
 
@@ -671,42 +649,7 @@ func optimizeXObjectImage(c context.Context, ctx *model.Context, osd *types.Stre
 }
 
 func optimizeXObjectForm(c context.Context, ctx *model.Context, sd *types.StreamDict, objNr int) (*types.IndirectRef, error) {
-	f := ctx.Optimize.FormStreamCache
-	if len(f) == 0 {
-		f[objNr] = sd
-		return nil, nil
-	}
-
-	if f[objNr] != nil {
-		return nil, nil
-	}
-
-	cachedObjNrs := []int{}
-	for objNr, sd1 := range f {
-		if *sd1.StreamLength == *sd.StreamLength {
-			cachedObjNrs = append(cachedObjNrs, objNr)
-		}
-	}
-	if len(cachedObjNrs) == 0 {
-		f[objNr] = sd
-		return nil, nil
-	}
-
-	for _, objNr1 := range cachedObjNrs {
-		sd1 := f[objNr1]
-		ok, err := model.EqualObjects(c, *sd, *sd1, ctx.XRefTable, nil)
-		if err != nil {
-			return nil, fmt.Errorf("compare form XObject obj#%d with obj#%d: %w", objNr, objNr1, err)
-		}
-		if ok {
-			ir := keptObjectIndRef(ctx, objNr1)
-			ctx.IncrementRefCount(ir)
-			return ir, nil
-		}
-	}
-
-	f[objNr] = sd
-	return nil, nil
+	return optimizeStreamUsage(c, ctx, &ctx.Optimize.FormStreams, "form XObject", sd, objNr)
 }
 
 func optimizeFormResources(c context.Context, ctx *model.Context, o types.Object, pageNr, pageObjNumber int, rName string, visitedRes visitedRefs) error {
@@ -1476,8 +1419,8 @@ func optimizeFontAndImages(c context.Context, ctx *model.Context) error {
 		return err
 	}
 
-	ctx.Optimize.ContentStreamCache = map[int]*types.StreamDict{}
-	ctx.Optimize.FormStreamCache = map[int]*types.StreamDict{}
+	ctx.Optimize.ContentStreams = model.StreamDedupIndex{}
+	ctx.Optimize.FormStreams = model.StreamDedupIndex{}
 
 	// Identify all duplicate objects.
 	if err = calcRedundantObjects(c, ctx); err != nil {

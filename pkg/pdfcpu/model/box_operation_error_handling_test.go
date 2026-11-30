@@ -241,3 +241,54 @@ func TestPageBoundariesAllowsPageWithoutKids(t *testing.T) {
 		t.Fatalf("expected one page with a MediaBox, got %v", pb)
 	}
 }
+
+func TestPageBoundariesInheritBoxesOnlyFromAncestors(t *testing.T) {
+	x := newXRefTable(NewDefaultConfiguration())
+	ref := func(n int, d types.Dict) types.IndirectRef {
+		r, err := x.IndRefForObject(n, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *r
+	}
+	media := types.RectForDim(300, 400).Array()
+	crop := types.RectForDim(200, 240).Array()
+	first := ref(1, types.Dict{
+		"Type": types.Name("Page"), "MediaBox": types.RectForDim(500, 600).Array(),
+	})
+	second := ref(2, types.Dict{
+		"Type": types.Name("Page"), "CropBox": types.RectForDim(180, 220).Array(), "UserUnit": types.Float(2.5),
+	})
+	branch := ref(3, types.Dict{
+		"Type": types.Name("Pages"), "Count": types.Integer(1), "Kids": types.Array{second},
+		"MediaBox": types.RectForDim(340, 460).Array(),
+	})
+	third := ref(4, types.Dict{"Type": types.Name("Page")})
+	root := ref(5, types.Dict{
+		"Type": types.Name("Pages"), "Count": types.Integer(3), "Kids": types.Array{first, branch, third},
+		"MediaBox": media, "CropBox": crop,
+	})
+	x.RootDict, x.PageCount = types.Dict{"Pages": root}, 3
+
+	for _, selection := range []types.IntSet{nil, {3: true}} {
+		pages, err := x.PageBoundaries(t.Context(), selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range [][4]float64{{500, 600, 200, 240}, {340, 460, 180, 220}, {300, 400, 200, 240}} {
+			if selection != nil && !selection[i+1] {
+				continue
+			}
+			page := pages[i]
+			m, c := page.MediaBox(), page.CropBox()
+			got := [4]float64{m.Width(), m.Height(), c.Width(), c.Height()}
+			if got != want {
+				t.Fatalf("selection %v page %d boxes = %v, want %v", selection, i+1, got, want)
+			}
+			wantUnit := []float64{1, 2.5, 1}[i]
+			if page.UserUnit != wantUnit {
+				t.Fatalf("selection %v page %d user unit = %g, want %g", selection, i+1, page.UserUnit, wantUnit)
+			}
+		}
+	}
+}
