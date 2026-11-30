@@ -837,13 +837,21 @@ func ExtractFormFonts(c context.Context, ctx *model.Context) ([]Font, error) {
 
 // ExtractPages extracts pageNrs into a new context and supports cancellation.
 func ExtractPages(c context.Context, ctx *model.Context, pageNrs []int, usePgCache bool) (*model.Context, error) {
-	return extractPagesWithLookup(c, ctx, pageNrs, usePgCache, nil)
+	if err := validatePageExtraction(c, ctx, pageNrs); err != nil {
+		return nil, err
+	}
+	destinations, err := indexNamedPageDestinations(c, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return extractPagesWithLookup(c, ctx, pageNrs, usePgCache, nil, destinations)
 }
 
-// PageExtractor reuses a source page lookup across multiple outputs.
+// PageExtractor reuses source page and destination indexes across multiple outputs.
 type PageExtractor struct {
-	source *model.Context
-	lookup *model.PageLookup
+	source       *model.Context
+	lookup       *model.PageLookup
+	destinations namedPageDestinations
 }
 
 // NewPageExtractor locates the pages that will be extracted from the source.
@@ -855,12 +863,16 @@ func NewPageExtractor(c context.Context, ctx *model.Context, pageNrs []int) (*Pa
 	if err != nil {
 		return nil, err
 	}
-	return &PageExtractor{source: ctx, lookup: lookup}, nil
+	destinations, err := indexNamedPageDestinations(c, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &PageExtractor{source: ctx, lookup: lookup, destinations: destinations}, nil
 }
 
 // Extract copies the requested subset of the prepared pages into a new context.
 func (e *PageExtractor) Extract(c context.Context, pageNrs []int, usePgCache bool) (*model.Context, error) {
-	return extractPagesWithLookup(c, e.source, pageNrs, usePgCache, e.lookup)
+	return extractPagesWithLookup(c, e.source, pageNrs, usePgCache, e.lookup, e.destinations)
 }
 
 func validatePageExtraction(c context.Context, ctx *model.Context, pageNrs []int) error {
@@ -883,7 +895,7 @@ func validatePageExtraction(c context.Context, ctx *model.Context, pageNrs []int
 	return nil
 }
 
-func extractPagesWithLookup(c context.Context, ctx *model.Context, pageNrs []int, usePgCache bool, lookup *model.PageLookup) (*model.Context, error) {
+func extractPagesWithLookup(c context.Context, ctx *model.Context, pageNrs []int, usePgCache bool, lookup *model.PageLookup, destinations namedPageDestinations) (*model.Context, error) {
 	if err := validatePageExtraction(c, ctx, pageNrs); err != nil {
 		return nil, err
 	}
@@ -892,7 +904,7 @@ func extractPagesWithLookup(c context.Context, ctx *model.Context, pageNrs []int
 		return nil, fmt.Errorf("extract pages: create destination context: %w", err)
 	}
 
-	if err := addPagesWithLookup(c, ctx, ctxDest, pageNrs, usePgCache, lookup); err != nil {
+	if err := addPagesWithLookup(c, ctx, ctxDest, pageNrs, usePgCache, lookup, destinations); err != nil {
 		return nil, fmt.Errorf("extract pages %v: %w", pageNrs, err)
 	}
 	if err := ctxDest.EnsurePageCount(); err != nil {

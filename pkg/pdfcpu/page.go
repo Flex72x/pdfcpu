@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pdfcpu/pdfcpu/internal/contextutil"
@@ -226,89 +227,123 @@ func addPages(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, 
 	return nil
 }
 
-func destinationPageMigrated(arr types.Array, migrated map[int]int) bool {
-	indRef, ok := arr[0].(types.IndirectRef)
-	return !ok || migrated[indRef.ObjectNumber.Value()] > 0
+type namedPageDestination struct {
+	key        string
+	target     types.Array
+	dictionary bool
 }
 
-func migrateNamedDestArray(arr types.Array, migrated map[int]int) bool {
-	if len(arr) == 0 || !destinationPageMigrated(arr, migrated) {
-		return false
+type namedPageDestinations map[int][]namedPageDestination
+
+func indexNamedPageDestinations(c context.Context, source *model.Context) (namedPageDestinations, error) {
+	tree := source.Names["Dests"]
+	if tree == nil {
+		return nil, nil
 	}
-	arr[0] = patchObject(arr[0], migrated)
-	return true
-}
-
-func migrateNamedDestValue(xRefTable *model.XRefTable, v *types.Object, migrated map[int]int) (bool, error) {
-	// destination array
-	arr, err := xRefTable.DereferenceArray(*v)
-	if err == nil {
-		if !migrateNamedDestArray(arr, migrated) {
-			return false, nil
+	destinations := namedPageDestinations{}
+	err := tree.Process(c, source.XRefTable, func(xref *model.XRefTable, key string, value *types.Object) error {
+		destination, err := readNamedPageDestination(xref, key, *value)
+		if err != nil {
+			return fmt.Errorf("named destination %q: %w", key, err)
 		}
-		*v = arr
-		return true, nil
-	}
-
-	// destination dict with a D array.
-	d, err := xRefTable.DereferenceDict(*v)
-	if err != nil {
-		return false, err
-	}
-
-	arr = d.ArrayEntry("D")
-	if !migrateNamedDestArray(arr, migrated) {
-		return false, nil
-	}
-	*v = d
-	return true, nil
-}
-
-func migrateNamedDests(c context.Context, ctxSrc *model.Context, n *model.Node, migrated map[int]int) error {
-	if err := requireContextWithXRefTable(ctxSrc); err != nil {
-		return fmt.Errorf("source context: %w", err)
-	}
-	if n == nil {
-		return errors.New("missing named destinations")
-	}
-	if migrated == nil {
-		return errors.New("missing migration map")
-	}
-
-	var remove []string
-
-	patchValues := func(xRefTable *model.XRefTable, k string, v *types.Object) error {
-		if v == nil {
-			return fmt.Errorf("named destination %q: missing value", k)
-		}
-		if *v == nil {
-			// Skip corrupt node.
+		if len(destination.target) == 0 {
 			return nil
 		}
-		keep, err := migrateNamedDestValue(xRefTable, v, migrated)
+		pageObject := 0
+		if ref, ok := destination.target[0].(types.IndirectRef); ok {
+			pageObject = ref.ObjectNumber.Value()
+		}
+		destinations[pageObject] = append(destinations[pageObject], destination)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("process named destinations: %w", err)
+	}
+	return destinations, nil
+}
+
+func readNamedPageDestination(xref *model.XRefTable, key string, value types.Object) (namedPageDestination, error) {
+	entry := namedPageDestination{key: key}
+	value, err := xref.Dereference(value)
+	if err != nil {
+		return entry, err
+	}
+	if dict, ok := value.(types.Dict); ok {
+		entry.dictionary = true
+		value, err = xref.Dereference(dict["D"])
 		if err != nil {
-			return fmt.Errorf("named destination %q: %w", k, err)
+			return entry, err
 		}
-		if !keep {
-			remove = append(remove, k)
+	}
+	if value == nil {
+		return entry, nil
+	}
+	array, ok := value.(types.Array)
+	if !ok {
+		return entry, ErrInvalidNamedPageDestination
+	}
+	if len(array) == 0 {
+		return entry, nil
+	}
+	entry.target = make(types.Array, len(array))
+	entry.target[0] = array[0]
+	for i := 1; i < len(array); i++ {
+		operand, err := xref.Dereference(array[i])
+		if err != nil {
+			return entry, err
 		}
+		switch operand.(type) {
+		case types.Name, types.Integer, types.Float, nil:
+			entry.target[i] = operand
+		default:
+			return entry, fmt.Errorf("%w: invalid operand %d", ErrInvalidNamedPageDestination, i)
+		}
+	}
+	return entry, nil
+}
+
+// Install a fresh tree containing only the destinations that survived migration.
+// Destination operands have already been resolved against the source xref.
+func (destinations namedPageDestinations) install(c context.Context, output *model.Context, migrated map[int]int) error {
+	if len(destinations) == 0 {
 		return nil
 	}
 
-	if err := n.Process(c, ctxSrc.XRefTable, patchValues); err != nil {
-		return fmt.Errorf("process named destinations: %w", err)
-	}
-
-	for _, k := range remove {
-		if _, _, err := n.Remove(c, ctxSrc.XRefTable, k); err != nil {
-			return fmt.Errorf("remove named destination %q: %w", k, err)
+	selected := append([]namedPageDestination(nil), destinations[0]...)
+	for source := range migrated {
+		if err := contextutil.Check(c); err != nil {
+			return err
+		}
+		if source != 0 {
+			selected = append(selected, destinations[source]...)
 		}
 	}
-
+	if len(selected) == 0 {
+		return nil
+	}
+	slices.SortFunc(selected, func(a, b namedPageDestination) int { return strings.Compare(a.key, b.key) })
+	tree := &model.Node{D: types.NewDict()}
+	for _, entry := range selected {
+		target := append(types.Array(nil), entry.target...)
+		if ref, ok := target[0].(types.IndirectRef); ok {
+			target[0] = *types.NewIndirectRef(migrated[ref.ObjectNumber.Value()], 0)
+		}
+		var value types.Object = target
+		if entry.dictionary {
+			value = types.Dict{"D": target}
+		}
+		if err := tree.Add(c, output.XRefTable, entry.key, value, nil, nil); err != nil {
+			return fmt.Errorf("named destination %q: %w", entry.key, err)
+		}
+	}
+	if output.Names == nil {
+		output.Names = map[string]*model.Node{}
+	}
+	output.Names["Dests"] = tree
 	return nil
 }
 
-func finishAddedPages(c context.Context, ctxSrc, ctxDest *model.Context, fieldsDest types.Array, migrated map[int]int) error {
+func finishAddedPages(c context.Context, ctxSrc, ctxDest *model.Context, fieldsDest types.Array, migrated map[int]int, destinations namedPageDestinations) error {
 	if err := contextutil.Check(c); err != nil {
 		return err
 	}
@@ -323,12 +358,8 @@ func finishAddedPages(c context.Context, ctxSrc, ctxDest *model.Context, fieldsD
 	if err := contextutil.Check(c); err != nil {
 		return err
 	}
-	if n, ok := ctxSrc.Names["Dests"]; ok {
-		// Carry over used named destinations.
-		if err := migrateNamedDests(c, ctxSrc, n, migrated); err != nil {
-			return fmt.Errorf("add pages: migrate named destinations: %w", err)
-		}
-		ctxDest.Names = map[string]*model.Node{"Dests": n}
+	if err := destinations.install(c, ctxDest, migrated); err != nil {
+		return fmt.Errorf("add pages: migrate named destinations: %w", err)
 	}
 
 	return nil
@@ -336,10 +367,20 @@ func finishAddedPages(c context.Context, ctxSrc, ctxDest *model.Context, fieldsD
 
 // AddPages adds pages and corresponding resources from ctxSrc to ctxDest and supports cancellation.
 func AddPages(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, usePgCache bool) error {
-	return addPagesWithLookup(c, ctxSrc, ctxDest, pageNrs, usePgCache, nil)
+	if err := contextutil.Check(c); err != nil {
+		return err
+	}
+	if err := requireContextWithXRefTable(ctxSrc); err != nil {
+		return fmt.Errorf("add pages: source context: %w", err)
+	}
+	destinations, err := indexNamedPageDestinations(c, ctxSrc)
+	if err != nil {
+		return err
+	}
+	return addPagesWithLookup(c, ctxSrc, ctxDest, pageNrs, usePgCache, nil, destinations)
 }
 
-func addPagesWithLookup(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, usePgCache bool, lookup *model.PageLookup) error {
+func addPagesWithLookup(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, usePgCache bool, lookup *model.PageLookup, destinations namedPageDestinations) error {
 	if err := contextutil.Check(c); err != nil {
 		return err
 	}
@@ -381,5 +422,5 @@ func addPagesWithLookup(c context.Context, ctxSrc, ctxDest *model.Context, pageN
 		return fmt.Errorf("add pages: %w", err)
 	}
 
-	return finishAddedPages(c, ctxSrc, ctxDest, fieldsDest, migrated)
+	return finishAddedPages(c, ctxSrc, ctxDest, fieldsDest, migrated, destinations)
 }

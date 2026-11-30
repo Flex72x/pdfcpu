@@ -29,6 +29,9 @@ var (
 	// ErrInvalidPageNumber signals an invalid page number.
 	ErrInvalidPageNumber = errors.New("invalid page number")
 
+	// ErrInvalidNamedPageDestination signals a malformed destination in a page extraction.
+	ErrInvalidNamedPageDestination = errors.New("invalid named page destination")
+
 	// ErrMissingAnnotation signals a missing required annotation.
 	ErrMissingAnnotation = errors.New("missing annotation")
 

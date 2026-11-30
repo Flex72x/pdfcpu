@@ -809,7 +809,7 @@ func TestMigratePageDictErrorsIncludeEntryContext(t *testing.T) {
 	}
 }
 
-func TestMigrateNamedDestsErrorsIncludeKeyContext(t *testing.T) {
+func TestIndexNamedPageDestinationsErrorsIncludeKeyContext(t *testing.T) {
 	ctx, err := CreateContextWithXRefTable(nil, types.PaperSize["A4"])
 	if err != nil {
 		t.Fatal(err)
@@ -817,8 +817,9 @@ func TestMigrateNamedDestsErrorsIncludeKeyContext(t *testing.T) {
 
 	n := &model.Node{}
 	n.AppendToNames("badDest", types.Integer(1))
+	ctx.Names["Dests"] = n
 
-	err = migrateNamedDests(t.Context(), ctx, n, map[int]int{})
+	_, err = indexNamedPageDestinations(t.Context(), ctx)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -827,5 +828,73 @@ func TestMigrateNamedDestsErrorsIncludeKeyContext(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "process named destinations") {
 		t.Fatalf("expected process named destinations context, got %q", err.Error())
+	}
+}
+
+func TestPageExtractorReusesSourceDestinations(t *testing.T) {
+	ctx := t.Context()
+	source, err := CreateContextWithXRefTable(nil, types.PaperSize["A4"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := appendExtractionTestPage(t, source)
+	second := appendExtractionTestPage(t, source)
+	coordinate, err := source.IndRefForNewObject(types.Integer(42))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := &model.Node{D: types.NewDict()}
+	if err := tree.Add(ctx, source.XRefTable, "first", types.Array{first, types.Name("XYZ"), *coordinate, nil, nil}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.Add(ctx, source.XRefTable, "second", types.Dict{"D": types.Array{second, types.Name("Fit")}}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	source.Names["Dests"] = tree
+	extractor, err := NewPageExtractor(ctx, source, []int{1, 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, page := range []int{2, 1, 2} {
+		output, err := extractor.Extract(ctx, []int{page}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, other := "first", "second"
+		if page == 2 {
+			key, other = other, key
+		}
+		targets := output.Names["Dests"]
+		if targets == nil {
+			t.Fatalf("page %d: missing named destinations", page)
+		}
+		value, found, err := targets.Value(ctx, key)
+		if err != nil || !found {
+			t.Fatalf("page %d destination %q: found=%v, err=%v", page, key, found, err)
+		}
+		if _, found, err := targets.Value(ctx, other); err != nil || found {
+			t.Fatalf("page %d destination %q: found=%v, err=%v", page, other, found, err)
+		}
+		if page == 2 {
+			dict, ok := value.(types.Dict)
+			if !ok {
+				t.Fatalf("dictionary destination became %T", value)
+			}
+			value = dict["D"]
+		}
+		arr := value.(types.Array)
+		_, pageRef, _, err := output.PageDict(ctx, 1, false)
+		if err != nil || pageRef == nil || arr[0] != *pageRef {
+			t.Fatalf("page %d destination targets %v, want %v, err=%v", page, arr[0], pageRef, err)
+		}
+		if page == 1 && arr[2] != types.Integer(42) {
+			t.Fatalf("destination coordinate = %v, want 42", arr[2])
+		}
+	}
+
+	value, found, err := tree.Value(ctx, "first")
+	if err != nil || !found || value.(types.Array)[2] != *coordinate {
+		t.Fatalf("source destination changed to %v, found=%v, err=%v", value, found, err)
 	}
 }
