@@ -1754,6 +1754,8 @@ func MergeXRefTables(c context.Context, fName string, ctxSrc, ctxDest *model.Con
 		return errors.New("merge: missing context")
 	}
 
+	ctxSrc.EnsureResourceAccounting()
+	ctxDest.EnsureResourceAccounting()
 	origDestPageCount := ctxDest.PageCount
 
 	if err = runMergePhase(c, func() error { return patchSourceObjectNumbers(c, ctxSrc, ctxDest) }); err != nil {

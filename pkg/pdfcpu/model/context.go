@@ -83,6 +83,17 @@ func NewContext(rs io.ReadSeeker, conf *Configuration) (*Context, error) {
 	return ctx, nil
 }
 
+// EnsureResourceAccounting initializes metadata for an in-memory document that
+// has no input stream. Merge and optimization can then record its resources.
+func (ctx *Context) EnsureResourceAccounting() {
+	if ctx.Read == nil {
+		ctx.Read = &ReadContext{ObjectStreams: types.IntSet{}, XRefStreams: types.IntSet{}}
+	}
+	if ctx.Optimize == nil {
+		ctx.Optimize = newOptimizationContext()
+	}
+}
+
 // ResetWriteContext prepares an existing WriteContext for a new file to be written.
 func (ctx *Context) ResetWriteContext() {
 	ctx.Write = NewWriteContext(ctx.Write.Eol)
