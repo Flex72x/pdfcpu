@@ -837,30 +837,66 @@ func ExtractFormFonts(c context.Context, ctx *model.Context) ([]Font, error) {
 
 // ExtractPages extracts pageNrs into a new context and supports cancellation.
 func ExtractPages(c context.Context, ctx *model.Context, pageNrs []int, usePgCache bool) (*model.Context, error) {
-	if err := contextutil.Check(c); err != nil {
+	return extractPagesWithLookup(c, ctx, pageNrs, usePgCache, nil)
+}
+
+// PageExtractor reuses a source page lookup across multiple outputs.
+type PageExtractor struct {
+	source *model.Context
+	lookup *model.PageLookup
+}
+
+// NewPageExtractor locates the pages that will be extracted from the source.
+func NewPageExtractor(c context.Context, ctx *model.Context, pageNrs []int) (*PageExtractor, error) {
+	if err := validatePageExtraction(c, ctx, pageNrs); err != nil {
 		return nil, err
 	}
+	lookup, err := ctx.NewPageLookup(c, pageNrs)
+	if err != nil {
+		return nil, err
+	}
+	return &PageExtractor{source: ctx, lookup: lookup}, nil
+}
+
+// Extract copies the requested subset of the prepared pages into a new context.
+func (e *PageExtractor) Extract(c context.Context, pageNrs []int, usePgCache bool) (*model.Context, error) {
+	return extractPagesWithLookup(c, e.source, pageNrs, usePgCache, e.lookup)
+}
+
+func validatePageExtraction(c context.Context, ctx *model.Context, pageNrs []int) error {
+	if err := contextutil.Check(c); err != nil {
+		return err
+	}
 	if err := requireContextWithXRefTable(ctx); err != nil {
-		return nil, fmt.Errorf("extract pages: source context: %w", err)
+		return fmt.Errorf("extract pages: source context: %w", err)
 	}
 
 	if len(pageNrs) == 0 {
-		return nil, ErrMissingPageNumbers
+		return ErrMissingPageNumbers
 	}
 
 	for _, pageNr := range pageNrs {
 		if pageNr < 1 || pageNr > ctx.PageCount {
-			return nil, fmt.Errorf("%w: %d outside 1..%d", ErrInvalidPageNumber, pageNr, ctx.PageCount)
+			return fmt.Errorf("%w: %d outside 1..%d", ErrInvalidPageNumber, pageNr, ctx.PageCount)
 		}
 	}
+	return nil
+}
 
+func extractPagesWithLookup(c context.Context, ctx *model.Context, pageNrs []int, usePgCache bool, lookup *model.PageLookup) (*model.Context, error) {
+	if err := validatePageExtraction(c, ctx, pageNrs); err != nil {
+		return nil, err
+	}
 	ctxDest, err := CreateContextWithXRefTable(ctx.Conf, types.PaperSize["A4"])
 	if err != nil {
 		return nil, fmt.Errorf("extract pages: create destination context: %w", err)
 	}
 
-	if err := AddPages(c, ctx, ctxDest, pageNrs, usePgCache); err != nil {
+	if err := addPagesWithLookup(c, ctx, ctxDest, pageNrs, usePgCache, lookup); err != nil {
 		return nil, fmt.Errorf("extract pages %v: %w", pageNrs, err)
+	}
+	if err := ctxDest.EnsurePageCount(); err != nil {
+		return nil, fmt.Errorf("count extracted pages: %w", err)
 	}
 
 	return ctxDest, nil

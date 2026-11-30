@@ -35,13 +35,13 @@ func composePageRotation(current, delta int) int {
 	return rotation
 }
 
-func rotatePage(c context.Context, xRefTable *model.XRefTable, i, j int) error {
+func rotatePage(c context.Context, lookup *model.PageLookup, i, j int) error {
 	if log.DebugEnabled() {
 		log.Debug.Printf("rotate page:%d\n", i)
 	}
 
 	consolidateRes := false
-	d, _, inhPAttrs, err := xRefTable.PageDict(c, i, consolidateRes)
+	d, _, inhPAttrs, err := lookup.PageDict(c, i, consolidateRes)
 	if err != nil {
 		return err
 	}
@@ -59,18 +59,6 @@ func RotatePages(c context.Context, ctx *model.Context, selectedPages types.IntS
 	if err := requireContextWithXRefTable(ctx); err != nil {
 		return fmt.Errorf("rotate pages: source context: %w", err)
 	}
-	return rotatePagesUsing(c, ctx, selectedPages, rotation, func(xRefTable *model.XRefTable, pageNr, rotation int) error {
-		return rotatePage(c, xRefTable, pageNr, rotation)
-	})
-}
-
-func rotatePagesUsing(
-	c context.Context,
-	ctx *model.Context,
-	selectedPages types.IntSet,
-	rotation int,
-	rotate func(*model.XRefTable, int, int) error,
-) error {
 	pageNrs := make([]int, 0, len(selectedPages))
 	for pageNr, selected := range selectedPages {
 		if err := c.Err(); err != nil {
@@ -80,13 +68,19 @@ func rotatePagesUsing(
 			pageNrs = append(pageNrs, pageNr)
 		}
 	}
+	if len(pageNrs) == 0 {
+		return nil
+	}
 	sort.Ints(pageNrs)
-
+	lookup, err := ctx.NewPageLookup(c, pageNrs)
+	if err != nil {
+		return err
+	}
 	for _, pageNr := range pageNrs {
 		if err := c.Err(); err != nil {
 			return err
 		}
-		if err := rotate(ctx.XRefTable, pageNr, rotation); err != nil {
+		if err := rotatePage(c, lookup, pageNr, rotation); err != nil {
 			return fmt.Errorf("page %d: page dict: %w", pageNr, err)
 		}
 	}

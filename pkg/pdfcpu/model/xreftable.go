@@ -2506,33 +2506,6 @@ func errForUnexpectedPageObjectType(validationMode int, objType string, indRef t
 	return fmt.Errorf("unsupported page tree node: %s", indRef)
 }
 
-func (xRefTable *XRefTable) processPageTreeKidForPageDict(c context.Context, indRef types.IndirectRef, pAttrs *InheritedPageAttrs, p *int, page int, consolidateRes bool, depth int, visit *PageTreeVisit) (types.Dict, *types.IndirectRef, error) {
-	if err := contextutil.Check(c); err != nil {
-		return nil, nil, err
-	}
-	objType, err := xRefTable.pageObjType(indRef)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	switch objType {
-
-	case "Pages":
-		return xRefTable.processPageTreeForPageDictDepth(c, &indRef, pAttrs, p, page, consolidateRes, depth+1, visit)
-
-	case "Page":
-		*p++
-		if *p == page {
-			return xRefTable.processPageTreeForPageDictDepth(c, &indRef, pAttrs, p, page, consolidateRes, depth+1, visit)
-		}
-
-	default:
-		return nil, nil, errForUnexpectedPageObjectType(xRefTable.ValidationMode, objType, indRef)
-	}
-
-	return nil, nil, nil
-}
-
 func (xRefTable *XRefTable) dereferencePageCount(d types.Dict, ownerObjNr int) (*int, error) {
 	i, _, err := xRefTable.DereferenceIntegerEntry(d, "Count")
 	if err != nil {
@@ -2553,115 +2526,13 @@ func (xRefTable *XRefTable) checkPageTreeTraversal(c context.Context, depth int)
 	return xRefTable.CheckRecursionDepth("page tree", depth)
 }
 
-func (xRefTable *XRefTable) processPageTreeForPageDictDepth(c context.Context, root *types.IndirectRef, pAttrs *InheritedPageAttrs, p *int, page int, consolidateRes bool, depth int, visit *PageTreeVisit) (types.Dict, *types.IndirectRef, error) {
-	// Walk this page tree all the way down to the leaf node representing page.
-
-	//fmt.Printf("entering processPageTreeForPageDict: p=%d obj#%d\n", *p, root.ObjectNumber.Value())
-
-	if err := xRefTable.checkPageTreeTraversal(c, depth); err != nil {
-		return nil, nil, err
-	}
-
-	d, err := xRefTable.DereferenceDict(*root)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	pageCount, err := xRefTable.dereferencePageCount(d, root.ObjectNumber.Value())
-	if err != nil {
-		return nil, nil, fmt.Errorf("page tree obj#%d Count: %w", root.ObjectNumber.Value(), err)
-	}
-	if pageCount != nil {
-		if *p+*pageCount < page {
-			// Skip sub pagetree.
-			*p += *pageCount
-			return nil, nil, nil
-		}
-	}
-
-	// Return the current state of all page attributes that may be inherited.
-	if err = xRefTable.checkInheritedPageAttrs(d, pAttrs, consolidateRes); err != nil {
-		return nil, nil, err
-	}
-
-	kids := d.ArrayEntry("Kids")
-	if kids == nil {
-		return d, root, xRefTable.consolidateResourcesWithContent(d, pAttrs.Resources, page, consolidateRes)
-	}
-	objNr := root.ObjectNumber.Value()
-	if err := visit.Enter(objNr); err != nil {
-		return nil, nil, err
-	}
-	defer visit.Leave(objNr)
-
-	for _, o := range kids {
-		if err := contextutil.Check(c); err != nil {
-			return nil, nil, err
-		}
-
-		if o == nil {
-			continue
-		}
-
-		// Process next page node dict.
-
-		indRef, ok := o.(types.IndirectRef)
-		if !ok {
-			return nil, nil, fmt.Errorf("processPageTreeForPageDictDepth: corrupt page node dict")
-		}
-
-		pageDict, pageDictIndRef, err := xRefTable.processPageTreeKidForPageDict(c, indRef, pAttrs, p, page, consolidateRes, depth, visit)
-		if err != nil {
-			return nil, nil, err
-		}
-		if pageDict != nil {
-			return pageDict, pageDictIndRef, nil
-		}
-	}
-
-	return nil, nil, nil
-}
-
-func (xRefTable *XRefTable) processPageTreeForPageDict(c context.Context, root *types.IndirectRef, pAttrs *InheritedPageAttrs, p *int, page int, consolidateRes bool) (types.Dict, *types.IndirectRef, error) {
-	return xRefTable.processPageTreeForPageDictDepth(c, root, pAttrs, p, page, consolidateRes, 0, NewPageTreeVisit())
-}
-
-// PageDict returns a specific page dict along with the resources, mediaBox and CropBox in effect.
-// consolidateRes ensures optimized resources in InheritedPageAttrs.
+// PageDict returns a page dictionary and its effective inherited attributes.
 func (xRefTable *XRefTable) PageDict(c context.Context, pageNr int, consolidateRes bool) (types.Dict, *types.IndirectRef, *InheritedPageAttrs, error) {
-	if err := contextutil.Check(c); err != nil {
-		return nil, nil, nil, err
-	}
-	var (
-		inhPAttrs InheritedPageAttrs
-		pageCount int
-	)
-
-	if pageNr <= 0 || pageNr > xRefTable.PageCount {
-		return nil, nil, nil, ErrPageNotFound
-	}
-
-	// Get an indirect reference to the page tree root dict.
-	pageRootDictIndRef, err := xRefTable.Pages()
+	lookup, err := xRefTable.NewPageLookup(c, []int{pageNr})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-
-	if consolidateRes {
-		consolidateRes = xRefTable.Conf.OptimizeResourceDicts
-	}
-
-	// Calculate and return only resources that are really needed by
-	// any content stream of this page and any possible forms or type 3 fonts referenced.
-	pageDict, pageDictindRef, err := xRefTable.processPageTreeForPageDict(c, pageRootDictIndRef, &inhPAttrs, &pageCount, pageNr, consolidateRes)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if pageDict == nil || pageDictindRef == nil {
-		return nil, nil, nil, ErrPageNotFound
-	}
-
-	return pageDict, pageDictindRef, &inhPAttrs, nil
+	return lookup.PageDict(c, pageNr, consolidateRes)
 }
 
 func cloneInheritedPageAttrs(pAttrs InheritedPageAttrs) InheritedPageAttrs {
@@ -2854,32 +2725,8 @@ func (xRefTable *XRefTable) transformPageContents(c context.Context, transform P
 
 // PageDictIndRef returns the pageDict IndRef for a logical page number.
 func (xRefTable *XRefTable) PageDictIndRef(c context.Context, page int) (*types.IndirectRef, error) {
-	if err := contextutil.Check(c); err != nil {
-		return nil, err
-	}
-	var (
-		inhPAttrs InheritedPageAttrs
-		pageCount int
-	)
-
-	// Get an indirect reference to the page tree root dict.
-	pageRootDictIndRef, err := xRefTable.Pages()
-	if err != nil {
-		return nil, err
-	}
-
-	// Calculate and return only resources that are really needed by
-	// any content stream of this page and any possible forms or type 3 fonts referenced.
-	consolidateRes := false
-	_, ir, err := xRefTable.processPageTreeForPageDict(c, pageRootDictIndRef, &inhPAttrs, &pageCount, page, consolidateRes)
-	if err != nil {
-		return nil, err
-	}
-	if ir == nil {
-		return nil, ErrPageNotFound
-	}
-
-	return ir, nil
+	_, ref, _, err := xRefTable.PageDict(c, page, false)
+	return ref, err
 }
 
 // Calculate logical page number for page dict object number.

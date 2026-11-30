@@ -741,7 +741,7 @@ func TestAddPagesInternalGuardsPreventPanics(t *testing.T) {
 			fn: func() error {
 				return addPages(
 					t.Context(), ctx, ctx, []int{1}, false, *types.NewIndirectRef(1, 0), nil,
-					&types.Array{}, &types.Array{}, map[int]int{},
+					&types.Array{}, &types.Array{}, map[int]int{}, nil,
 				)
 			},
 			want: "missing destination page tree dict",
@@ -751,7 +751,7 @@ func TestAddPagesInternalGuardsPreventPanics(t *testing.T) {
 			fn: func() error {
 				return addPages(
 					t.Context(), ctx, ctx, []int{1}, false, *types.NewIndirectRef(1, 0), types.Dict{}, nil,
-					&types.Array{}, map[int]int{},
+					&types.Array{}, map[int]int{}, nil,
 				)
 			},
 			want: "missing source form fields",
@@ -761,7 +761,7 @@ func TestAddPagesInternalGuardsPreventPanics(t *testing.T) {
 			fn: func() error {
 				return addPages(
 					t.Context(), ctx, ctx, []int{1}, false, *types.NewIndirectRef(1, 0), types.Dict{},
-					&types.Array{}, &types.Array{}, nil,
+					&types.Array{}, &types.Array{}, nil, nil,
 				)
 			},
 			want: "missing migration map",

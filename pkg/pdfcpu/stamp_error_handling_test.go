@@ -441,8 +441,11 @@ func TestUpdatePageWatermarkResourcesAllocatesDistinctIDs(t *testing.T) {
 	if gsID != "GS1" || xoID != "Fm1" {
 		t.Fatalf("expected GS1/Fm1, got %s/%s", gsID, xoID)
 	}
-	if !gsDict.HasEntry(gsID) || !xoDict.HasEntry(xoID) {
+	if !resDict.DictEntry("ExtGState").HasEntry(gsID) || !resDict.DictEntry("XObject").HasEntry(xoID) {
 		t.Fatal("expected inserted resource references")
+	}
+	if gsDict.HasEntry(gsID) || xoDict.HasEntry(xoID) {
+		t.Fatal("watermark modified shared resource dictionaries")
 	}
 }
 

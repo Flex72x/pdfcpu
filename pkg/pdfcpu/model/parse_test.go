@@ -152,10 +152,10 @@ func TestPageTreeLookupRejectsRecursionDepth(t *testing.T) {
 	xRefTable := newXRefTable(NewDefaultConfiguration())
 	maxDepth := xRefTable.MaxRecursionDepth()
 	ir := types.NewIndirectRef(1, 0)
-	attrs := InheritedPageAttrs{}
 	pageCount := 0
 
-	_, _, err := xRefTable.processPageTreeForPageDictDepth(t.Context(), ir, &attrs, &pageCount, 1, false, maxDepth+1, NewPageTreeVisit())
+	scan := pageLookupScan{lookup: &PageLookup{table: xRefTable}}
+	err := scan.walk(t.Context(), *ir, nil, maxDepth+1)
 	if !errors.Is(err, ErrMaxRecursionDepthExceeded) {
 		t.Fatalf("got %v, want ErrMaxRecursionDepthExceeded", err)
 	}

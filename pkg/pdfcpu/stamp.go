@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1613,8 +1614,10 @@ func updatePageWatermarkResource(ctx *model.Context, resDict types.Dict, categor
 	if d == nil {
 		return "", fmt.Errorf("%s: missing dictionary", category)
 	}
+	d = maps.Clone(d)
 	id := d.NewIDForPrefix(prefix, 0)
 	d.Insert(id, *ref)
+	resDict[category] = d
 	return id, nil
 }
 
@@ -1846,10 +1849,12 @@ func addPageWatermarkResources(ctx *model.Context, d types.Dict, attrs *model.In
 	gsID := "GS0"
 	xoID := "Fm0"
 	if attrs.Resources != nil {
-		if err := updatePageResourcesForWM(ctx, attrs.Resources, wm, &gsID, &xoID); err != nil {
+		// A page can inherit or share this dictionary with other pages.
+		resources := maps.Clone(attrs.Resources)
+		if err := updatePageResourcesForWM(ctx, resources, wm, &gsID, &xoID); err != nil {
 			return "", "", fmt.Errorf("update resources: %w", err)
 		}
-		d.Update("Resources", attrs.Resources)
+		d.Update("Resources", resources)
 		return gsID, xoID, nil
 	}
 	if err := insertPageResourcesForWM(d, wm, gsID, xoID); err != nil {
@@ -1887,8 +1892,8 @@ func updatePageWatermark(c context.Context, ctx *model.Context, pageNr int, upda
 	return nil
 }
 
-func pageWatermarkContext(c context.Context, ctx *model.Context, pageNr int) (types.Dict, *types.IndirectRef, *model.InheritedPageAttrs, error) {
-	d, pageIndRef, attrs, err := ctx.PageDict(c, pageNr, false)
+func pageWatermarkContext(c context.Context, lookup *model.PageLookup, pageNr int) (types.Dict, *types.IndirectRef, *model.InheritedPageAttrs, error) {
+	d, pageIndRef, attrs, err := lookup.PageDict(c, pageNr, false)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("page dictionary: %w", err)
 	}
@@ -1932,7 +1937,7 @@ func normalizePageWatermark(attrs *model.InheritedPageAttrs, wm *model.Watermark
 	return nil
 }
 
-func addPageWatermark(c context.Context, ctx *model.Context, pageNr int, wm model.Watermark) error {
+func addPageWatermark(c context.Context, ctx *model.Context, lookup *model.PageLookup, pageNr int, wm model.Watermark) error {
 	if err := contextutil.Check(c); err != nil {
 		return err
 	}
@@ -1948,7 +1953,7 @@ func addPageWatermark(c context.Context, ctx *model.Context, pageNr int, wm mode
 		return err
 	}
 
-	d, pageIndRef, inhPAttrs, err := pageWatermarkContext(c, ctx, pageNr)
+	d, pageIndRef, inhPAttrs, err := pageWatermarkContext(c, lookup, pageNr)
 	if err != nil {
 		return err
 	}
@@ -1995,6 +2000,9 @@ func AddWatermarks(c context.Context, ctx *model.Context, selectedPages types.In
 	if wm == nil {
 		return ErrMissingWatermarkConfiguration
 	}
+	if wm.PdfMultiStartPageNrDest < 1 {
+		return fmt.Errorf("page %d: %w", wm.PdfMultiStartPageNrDest, ErrInvalidPageNumber)
+	}
 	ensureWatermarkCaches(wm)
 
 	if log.DebugEnabled() {
@@ -2017,13 +2025,23 @@ func AddWatermarks(c context.Context, ctx *model.Context, selectedPages types.In
 		return fmt.Errorf("prepare resources: %w", err)
 	}
 
+	var pageNrs []int
 	for i := wm.PdfMultiStartPageNrDest; i <= ctx.PageCount; i++ {
 		if err := contextutil.Check(c); err != nil {
 			return err
 		}
 		if len(selectedPages) == 0 || selectedPages[i] {
-			if err = addPageWatermark(c, ctx, i, *wm); err != nil {
-				return fmt.Errorf("page %d: %w", i, err)
+			pageNrs = append(pageNrs, i)
+		}
+	}
+	if len(pageNrs) > 0 {
+		lookup, err := ctx.NewPageLookup(c, pageNrs)
+		if err != nil {
+			return err
+		}
+		for _, pageNr := range pageNrs {
+			if err := addPageWatermark(c, ctx, lookup, pageNr, *wm); err != nil {
+				return fmt.Errorf("page %d: %w", pageNr, err)
 			}
 		}
 	}
@@ -2116,6 +2134,10 @@ func AddWatermarksMap(c context.Context, ctx *model.Context, m map[int]*model.Wa
 	if err != nil {
 		return err
 	}
+	lookup, err := ctx.NewPageLookup(c, pageNrs)
+	if err != nil {
+		return err
+	}
 	ocgIndRef, extGStateIndRef, err := prepareSharedWatermarkResources(c, ctx, onTop, opacity)
 	if err != nil {
 		return err
@@ -2139,7 +2161,7 @@ func AddWatermarksMap(c context.Context, ctx *model.Context, m map[int]*model.Wa
 		wm.ExtGState = extGStateIndRef
 		wm.OnTop = onTop
 		wm.Opacity = opacity
-		if err := addPageWatermark(c, ctx, pageNr, *wm); err != nil {
+		if err := addPageWatermark(c, ctx, lookup, pageNr, *wm); err != nil {
 			return fmt.Errorf("page %d: %w", pageNr, err)
 		}
 	}
@@ -2210,6 +2232,10 @@ func createWatermarkSliceMapResources(c context.Context, ctx *model.Context, m m
 }
 
 func addWatermarkSliceMapPages(c context.Context, ctx *model.Context, m map[int][]*model.Watermark, pageNrs []int, onTop bool, opacity float64, ocgIndRef, extGStateIndRef *types.IndirectRef) error {
+	lookup, err := ctx.NewPageLookup(c, pageNrs)
+	if err != nil {
+		return err
+	}
 	for _, pageNr := range pageNrs {
 		if err := contextutil.Check(c); err != nil {
 			return err
@@ -2223,7 +2249,7 @@ func addWatermarkSliceMapPages(c context.Context, ctx *model.Context, m map[int]
 			wm.ExtGState = extGStateIndRef
 			wm.OnTop = onTop
 			wm.Opacity = opacity
-			if err := addPageWatermark(c, ctx, pageNr, *wm); err != nil {
+			if err := addPageWatermark(c, ctx, lookup, pageNr, *wm); err != nil {
 				return fmt.Errorf("page %d, watermark %d: %w", pageNr, i, err)
 			}
 		}

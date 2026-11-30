@@ -123,11 +123,11 @@ func validateAddPagesInputs(ctxSrc, ctxDest *model.Context, pagesDict types.Dict
 	return nil
 }
 
-func migratedPageDict(c context.Context, ctxSrc, ctxDest *model.Context, pageNr int, migrated map[int]int) (types.Dict, *types.IndirectRef, *model.InheritedPageAttrs, error) {
+func migratedPageDict(c context.Context, ctxSrc, ctxDest *model.Context, lookup *model.PageLookup, pageNr int, migrated map[int]int) (types.Dict, *types.IndirectRef, *model.InheritedPageAttrs, error) {
 	if err := contextutil.Check(c); err != nil {
 		return nil, nil, nil, err
 	}
-	d, pageIndRef, inhPAttrs, err := ctxSrc.PageDict(c, pageNr, true)
+	d, pageIndRef, inhPAttrs, err := lookup.PageDict(c, pageNr, true)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("read page dict: %w", err)
 	}
@@ -147,8 +147,8 @@ func migratedPageDict(c context.Context, ctxSrc, ctxDest *model.Context, pageNr 
 	return pageDict, pageIndRef, inhPAttrs, nil
 }
 
-func addPage(c context.Context, ctxSrc, ctxDest *model.Context, pageNr int, pagesIndRef types.IndirectRef, pagesDict types.Dict, migrated map[int]int, selection *formFieldSelection) (*types.IndirectRef, error) {
-	d, pageIndRef, inhPAttrs, err := migratedPageDict(c, ctxSrc, ctxDest, pageNr, migrated)
+func addPage(c context.Context, ctxSrc, ctxDest *model.Context, lookup *model.PageLookup, pageNr int, pagesIndRef types.IndirectRef, pagesDict types.Dict, migrated map[int]int, selection *formFieldSelection) (*types.IndirectRef, error) {
+	d, pageIndRef, inhPAttrs, err := migratedPageDict(c, ctxSrc, ctxDest, lookup, pageNr, migrated)
 	if err != nil {
 		return nil, fmt.Errorf("page %d: %w", pageNr, err)
 	}
@@ -173,12 +173,19 @@ func addPage(c context.Context, ctxSrc, ctxDest *model.Context, pageNr int, page
 	return pageIndRef, nil
 }
 
-func addPages(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, usePgCache bool, pagesIndRef types.IndirectRef, pagesDict types.Dict, fieldsSrc, fieldsDest *types.Array, migrated map[int]int) error {
+func addPages(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, usePgCache bool, pagesIndRef types.IndirectRef, pagesDict types.Dict, fieldsSrc, fieldsDest *types.Array, migrated map[int]int, lookup *model.PageLookup) error {
 	if err := contextutil.Check(c); err != nil {
 		return err
 	}
 	if err := validateAddPagesInputs(ctxSrc, ctxDest, pagesDict, fieldsSrc, fieldsDest, migrated); err != nil {
 		return err
+	}
+	if lookup == nil && len(pageNrs) > 0 {
+		var err error
+		lookup, err = ctxSrc.NewPageLookup(c, pageNrs)
+		if err != nil {
+			return err
+		}
 	}
 	// Used by collect, extractPages, split
 	pageCache := map[int]*types.IndirectRef{}
@@ -197,7 +204,7 @@ func addPages(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, 
 			}
 		}
 
-		pageIndRef, err := addPage(c, ctxSrc, ctxDest, i, pagesIndRef, pagesDict, migrated, selection)
+		pageIndRef, err := addPage(c, ctxSrc, ctxDest, lookup, i, pagesIndRef, pagesDict, migrated, selection)
 		if err != nil {
 			return err
 		}
@@ -329,6 +336,10 @@ func finishAddedPages(c context.Context, ctxSrc, ctxDest *model.Context, fieldsD
 
 // AddPages adds pages and corresponding resources from ctxSrc to ctxDest and supports cancellation.
 func AddPages(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, usePgCache bool) error {
+	return addPagesWithLookup(c, ctxSrc, ctxDest, pageNrs, usePgCache, nil)
+}
+
+func addPagesWithLookup(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, usePgCache bool, lookup *model.PageLookup) error {
 	if err := contextutil.Check(c); err != nil {
 		return err
 	}
@@ -365,7 +376,7 @@ func AddPages(c context.Context, ctxSrc, ctxDest *model.Context, pageNrs []int, 
 	migrated := map[int]int{}
 
 	if err := addPages(
-		c, ctxSrc, ctxDest, pageNrs, usePgCache, *pagesIndRef, pagesDict, &fieldsSrc, &fieldsDest, migrated,
+		c, ctxSrc, ctxDest, pageNrs, usePgCache, *pagesIndRef, pagesDict, &fieldsSrc, &fieldsDest, migrated, lookup,
 	); err != nil {
 		return fmt.Errorf("add pages: %w", err)
 	}
