@@ -59,7 +59,14 @@ func cryptFilterStringObjects(t *testing.T, encrypted bool) []string {
 
 func checkCryptFilterContent(t *testing.T, ctx *model.Context, content []byte) {
 	t.Helper()
-	sd, _, err := ctx.DereferenceStreamDict(*types.NewIndirectRef(4, 0))
+	if err := ctx.EnsurePageCount(); err != nil {
+		t.Fatal(err)
+	}
+	page, _, _, err := ctx.PageDict(t.Context(), 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, _, err := ctx.DereferenceStreamDict(page["Contents"])
 	if err != nil || sd == nil {
 		t.Fatalf("stream: %v", err)
 	}
@@ -69,13 +76,29 @@ func checkCryptFilterContent(t *testing.T, ctx *model.Context, content []byte) {
 	if !bytes.Equal(sd.Content, content) {
 		t.Fatalf("stream content: got %q, want %q", sd.Content, content)
 	}
-	for i, want := range cryptFilterStringObjects(t, false) {
-		o, err := ctx.Dereference(*types.NewIndirectRef(i+6, 0))
-		if err != nil || o == nil {
-			t.Fatalf("object %d: %v", i+6, err)
-		}
-		if got := o.PDFString(); got != want {
-			t.Fatalf("object %d: got %s, want %s", i+6, got, want)
+	resources, err := ctx.DereferenceDict(page["Resources"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	properties, err := ctx.DereferenceDict(resources["Properties"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := ctx.DereferenceDict(properties["TestData"])
+	if err != nil || d == nil {
+		t.Fatalf("TestData: %v, %v", d, err)
+	}
+	for _, tc := range []struct {
+		key  string
+		want types.Object
+	}{
+		{"Literal", types.StringLiteral("plain string")}, {"Hex", types.HexLiteral("4142")},
+		{"LiteralRef", types.StringLiteral("indirect string")}, {"HexRef", types.HexLiteral("4344")},
+		{"ArrayRef", types.Array{types.StringLiteral("array string"), types.Dict{"Nested": types.StringLiteral("nested string")}}},
+	} {
+		o, err := ctx.Dereference(d[tc.key])
+		if err != nil || o == nil || o.PDFString() != tc.want.PDFString() {
+			t.Fatalf("/%s: got %v, %v; want %v", tc.key, o, err, tc.want)
 		}
 	}
 }

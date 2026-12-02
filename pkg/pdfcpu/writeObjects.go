@@ -19,6 +19,7 @@ package pdfcpu
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -71,90 +72,30 @@ func writeObjectTrailer(w *model.WriteContext) (int, error) {
 	return fmt.Fprintf(w, "%sendobj%s", w.Eol, w.Eol)
 }
 
-func startObjectStream(ctx *model.Context) error {
-	// See 7.5.7 Object streams
-	// When new object streams and compressed objects are created, they shall always be assigned new object numbers.
-
-	if log.WriteEnabled() {
-		log.Write.Println("startObjectStream begin")
-	}
-
-	objStreamDict := types.NewObjectStreamDict()
-
-	objNr, err := ctx.InsertObject(*objStreamDict)
-	if err != nil {
-		return err
-	}
-
-	ctx.Write.CurrentObjStream = &objNr
-
-	if log.WriteEnabled() {
-		log.Write.Printf("startObjectStream end: %d\n", objNr)
-	}
-
-	return nil
-}
-
 func stopObjectStream(ctx *model.Context) error {
-	if log.WriteEnabled() {
-		log.Write.Println("stopObjectStream begin")
-	}
-
-	xRefTable := ctx.XRefTable
-
-	if !ctx.Write.WriteToObjectStream {
-		return fmt.Errorf("not writing to object stream")
-	}
-
-	if ctx.Write.CurrentObjStream == nil {
-		ctx.Write.WriteToObjectStream = false
-		if log.WriteEnabled() {
-			log.Write.Println("stopObjectStream end (no content)")
-		}
+	w := ctx.Write
+	w.WriteToObjectStream = false
+	if w.Full.ObjectStreamNumber == 0 {
 		return nil
 	}
 
-	entry, _ := xRefTable.FindTableEntry(*ctx.Write.CurrentObjStream, 0)
-	osd, _ := (entry.Object).(types.ObjectStreamDict)
-
-	// When we are ready to write: append prolog and content
+	osd := w.Full.ObjectStream
 	osd.Finalize()
-
-	// Encode objStreamDict.Content -> objStreamDict.Raw
-	// and wipe (decoded) content to free up memory.
 	if err := osd.StreamDict.Encode(); err != nil {
 		return err
 	}
-
-	// Release memory.
 	osd.Content = nil
-
-	osd.StreamDict.Insert("First", types.Integer(osd.FirstObjOffset))
-	osd.StreamDict.Insert("N", types.Integer(osd.ObjCount))
-
-	// for each objStream execute at the end right before xRefStreamDict gets written.
-	if log.WriteEnabled() {
-		log.Write.Printf("stopObjectStream: objStreamDict: %s\n", osd)
-	}
-
-	if err := writeStreamDictObject(ctx, *ctx.Write.CurrentObjStream, 0, osd.StreamDict); err != nil {
+	osd.Insert("First", types.Integer(osd.FirstObjOffset))
+	osd.Insert("N", types.Integer(osd.ObjCount))
+	if err := writeOutputStream(ctx, w.Full.ObjectStreamNumber, 0, osd.StreamDict); err != nil {
 		return err
 	}
-
-	// Release memory.
-	osd.Raw = nil
-
-	ctx.Write.CurrentObjStream = nil
-	ctx.Write.WriteToObjectStream = false
-
-	if log.WriteEnabled() {
-		log.Write.Println("stopObjectStream end")
-	}
-
+	w.Full.ObjectStreamNumber = 0
+	w.Full.ObjectStream = types.ObjectStreamDict{}
 	return nil
 }
 
-func addObjectStreamObject(osd types.ObjectStreamDict, objNumber int, obj types.Object) (types.ObjectStreamDict, error) {
+func addObjectStreamObject(ctx *model.Context, osd types.ObjectStreamDict, objNumber int, obj types.Object) (types.ObjectStreamDict, error) {
 	offset := len(osd.Content)
 	if osd.ObjCount > 0 {
 		osd.Prolog = append(osd.Prolog, ' ')
@@ -164,7 +105,7 @@ func addObjectStreamObject(osd types.ObjectStreamDict, objNumber int, obj types.
 	osd.Prolog = strconv.AppendInt(osd.Prolog, int64(offset), 10)
 
 	var err error
-	osd.Content, err = appendPDFObject(osd.Content, obj)
+	osd.Content, err = appendPDFObject(ctx, osd.Content, obj)
 	if err != nil {
 		return osd, err
 	}
@@ -172,67 +113,32 @@ func addObjectStreamObject(osd types.ObjectStreamDict, objNumber int, obj types.
 	return osd, nil
 }
 
-func writeToObjectStream(ctx *model.Context, objNumber, genNumber int) (ok bool, err error) {
-	if log.WriteEnabled() {
-		log.Write.Printf("addToObjectStream begin, obj#:%d gen#:%d\n", objNumber, genNumber)
-	}
-
+func writeToObjectStream(ctx *model.Context, source, gen int, obj types.Object) (bool, error) {
 	w := ctx.Write
-
-	if ctx.WriteXRefStream && // object streams assume an xRefStream to be generated.
-		ctx.WriteObjectStream && // signal for compression into object stream is on.
-		ctx.Write.WriteToObjectStream && // currently writing to object stream.
-		genNumber == 0 {
-
-		if w.CurrentObjStream == nil {
-			// Create new objects stream on first write.
-			if err = startObjectStream(ctx); err != nil {
-				return false, err
-			}
-		}
-
-		objStrEntry, _ := ctx.FindTableEntry(*ctx.Write.CurrentObjStream, 0)
-		objStreamDict, _ := (objStrEntry.Object).(types.ObjectStreamDict)
-
-		// Get next free index in object stream.
-		i := objStreamDict.ObjCount
-
-		// Locate the xref table entry for the object to be added to this object stream.
-		entry, _ := ctx.FindTableEntry(objNumber, genNumber)
-
-		// Turn entry into a compressed entry located in object stream at index i.
-		entry.Compressed = true
-		entry.ObjectStream = ctx.Write.CurrentObjStream // !
-		entry.ObjectStreamInd = &i
-		w.SetWriteOffset(objNumber) // for a compressed obj this is supposed to be a fake offset. value does not matter.
-
-		objStreamDict, err = addObjectStreamObject(objStreamDict, objNumber, entry.Object)
-		if err != nil {
+	if w.Full == nil || !ctx.WriteXRefStream || !ctx.WriteObjectStream || !w.WriteToObjectStream || gen != 0 {
+		return false, nil
+	}
+	if w.Full.ObjectStreamNumber == 0 {
+		w.Full.ObjectStreamNumber = appendWrittenEntry(w, 0)
+		w.Full.ObjectStream = *types.NewObjectStreamDict()
+	}
+	n := writtenNumber(ctx, source)
+	i := w.Full.ObjectStream.ObjCount
+	osd, err := addObjectStreamObject(ctx, w.Full.ObjectStream, n, obj)
+	if err != nil {
+		return false, err
+	}
+	w.Full.Entries[n].ObjectStream = w.Full.ObjectStreamNumber
+	w.Full.Entries[n].ObjectStreamIndex = i
+	w.SetWriteOffset(source)
+	w.Full.ObjectStream = osd
+	if osd.ObjCount == ObjectStreamMaxObjects {
+		if err := stopObjectStream(ctx); err != nil {
 			return false, err
 		}
-
-		objStrEntry.Object = objStreamDict
-
-		if log.WriteEnabled() {
-			log.Write.Printf("writeObject end, obj#%d written to objectStream #%d\n", objNumber, *ctx.Write.CurrentObjStream)
-		}
-
-		if objStreamDict.ObjCount == ObjectStreamMaxObjects {
-			if err = stopObjectStream(ctx); err != nil {
-				return false, err
-			}
-			w.WriteToObjectStream = true
-		}
-
-		ok = true
-
+		w.WriteToObjectStream = true
 	}
-
-	if log.WriteEnabled() {
-		log.Write.Printf("addToObjectStream end, obj#:%d gen#:%d\n", objNumber, genNumber)
-	}
-
-	return ok, nil
+	return true, nil
 }
 
 func writeObject(ctx *model.Context, objNumber, genNumber int, s string) error {
@@ -241,16 +147,18 @@ func writeObject(ctx *model.Context, objNumber, genNumber int, s string) error {
 	}
 
 	w := ctx.Write
-
-	// Cleanup entry (necessary for split command)
-	// TODO This is not the right place to check for an existing obj since we maybe writing NULL.
-	entry, ok := ctx.FindTableEntry(objNumber, genNumber)
-	if ok {
-		entry.Compressed = false
+	if w.Full == nil {
+		if entry, ok := ctx.FindTableEntry(objNumber, genNumber); ok {
+			entry.Compressed = false
+		}
+	} else {
+		w.SetWriteOffset(objNumber)
 	}
+	return writeNumberedObject(w, writtenNumber(ctx, objNumber), genNumber, s)
+}
 
-	// Set write-offset for this object.
-	w.SetWriteOffset(objNumber)
+func writeNumberedObject(w *model.WriteContext, objNumber, genNumber int, s string) error {
+	recordWrittenOffset(w, objNumber)
 
 	written, err := writeObjectHeader(w, objNumber, genNumber)
 	if err != nil {
@@ -283,7 +191,7 @@ func writePDFNullObject(ctx *model.Context, objNumber, genNumber int) error {
 }
 
 func writeBooleanObject(ctx *model.Context, objNumber, genNumber int, boolean types.Boolean) error {
-	ok, err := writeToObjectStream(ctx, objNumber, genNumber)
+	ok, err := writeToObjectStream(ctx, objNumber, genNumber, boolean)
 	if err != nil {
 		return err
 	}
@@ -296,7 +204,7 @@ func writeBooleanObject(ctx *model.Context, objNumber, genNumber int, boolean ty
 }
 
 func writeNameObject(ctx *model.Context, objNumber, genNumber int, name types.Name) error {
-	ok, err := writeToObjectStream(ctx, objNumber, genNumber)
+	ok, err := writeToObjectStream(ctx, objNumber, genNumber, name)
 	if err != nil {
 		return err
 	}
@@ -309,7 +217,7 @@ func writeNameObject(ctx *model.Context, objNumber, genNumber int, name types.Na
 }
 
 func writeStringLiteralObject(ctx *model.Context, objNumber, genNumber int, sl types.StringLiteral) error {
-	ok, err := writeToObjectStream(ctx, objNumber, genNumber)
+	ok, err := writeToObjectStream(ctx, objNumber, genNumber, sl)
 	if err != nil {
 		return err
 	}
@@ -323,7 +231,7 @@ func writeStringLiteralObject(ctx *model.Context, objNumber, genNumber int, sl t
 		return err
 	}
 	if encrypted {
-		sl1, err := encryptStringLiteral(sl, objNumber, genNumber, ctx.EncKey, ctx.AES4Strings, ctx.E.R)
+		sl1, err := encryptStringLiteral(sl, writtenNumber(ctx, objNumber), genNumber, ctx.EncKey, ctx.AES4Strings, ctx.E.R)
 		if err != nil {
 			return err
 		}
@@ -335,7 +243,7 @@ func writeStringLiteralObject(ctx *model.Context, objNumber, genNumber int, sl t
 }
 
 func writeHexLiteralObject(ctx *model.Context, objNumber, genNumber int, hl types.HexLiteral) error {
-	ok, err := writeToObjectStream(ctx, objNumber, genNumber)
+	ok, err := writeToObjectStream(ctx, objNumber, genNumber, hl)
 	if err != nil {
 		return err
 	}
@@ -349,7 +257,7 @@ func writeHexLiteralObject(ctx *model.Context, objNumber, genNumber int, hl type
 		return err
 	}
 	if encrypted {
-		hl1, err := encryptHexLiteral(hl, objNumber, genNumber, ctx.EncKey, ctx.AES4Strings, ctx.E.R)
+		hl1, err := encryptHexLiteral(hl, writtenNumber(ctx, objNumber), genNumber, ctx.EncKey, ctx.AES4Strings, ctx.E.R)
 		if err != nil {
 			return err
 		}
@@ -365,7 +273,7 @@ func writeIntegerObject(ctx *model.Context, objNumber, genNumber int, integer ty
 }
 
 func writeFloatObject(ctx *model.Context, objNumber, genNumber int, float types.Float) error {
-	ok, err := writeToObjectStream(ctx, objNumber, genNumber)
+	ok, err := writeToObjectStream(ctx, objNumber, genNumber, float)
 	if err != nil {
 		return err
 	}
@@ -450,7 +358,7 @@ func sigDictPDFString(ctx *model.Context, d types.Dict, objNr, genNr int) (strin
 }
 
 func writeDictObject(c context.Context, ctx *model.Context, objNr, genNr int, d types.Dict) error {
-	ok, err := writeToObjectStream(ctx, objNr, genNr)
+	ok, err := writeToObjectStream(ctx, objNr, genNr, d)
 	if err != nil {
 		return err
 	}
@@ -464,25 +372,30 @@ func writeDictObject(c context.Context, ctx *model.Context, objNr, genNr int, d 
 		return err
 	}
 	if encrypted {
-		_, err := encryptDeepObject(c, d, objNr, genNr, ctx.EncKey, ctx.AES4Strings, ctx.E.R)
+		if ctx.Write.Full != nil {
+			d = d.Clone().(types.Dict)
+		}
+		_, err := encryptDeepObject(c, d, writtenNumber(ctx, objNr), genNr, ctx.EncKey, ctx.AES4Strings, ctx.E.R)
 		if err != nil {
 			return err
 		}
 	}
 
-	s := d.PDFString()
+	var s string
 	if sigDict(d) {
-		s, err = sigDictPDFString(ctx, d, objNr, genNr)
+		s, err = sigDictPDFString(ctx, d, writtenNumber(ctx, objNr), genNr)
 		if err != nil {
 			return err
 		}
+	} else if s, err = writePDFString(ctx, d); err != nil {
+		return err
 	}
 
 	return writeObject(ctx, objNr, genNr, s)
 }
 
 func writeArrayObject(c context.Context, ctx *model.Context, objNumber, genNumber int, a types.Array) error {
-	ok, err := writeToObjectStream(ctx, objNumber, genNumber)
+	ok, err := writeToObjectStream(ctx, objNumber, genNumber, a)
 	if err != nil {
 		return err
 	}
@@ -496,12 +409,19 @@ func writeArrayObject(c context.Context, ctx *model.Context, objNumber, genNumbe
 		return err
 	}
 	if encrypted {
-		if _, err := encryptDeepObject(c, a, objNumber, genNumber, ctx.EncKey, ctx.AES4Strings, ctx.E.R); err != nil {
+		if ctx.Write.Full != nil {
+			a = a.Clone().(types.Array)
+		}
+		if _, err := encryptDeepObject(c, a, writtenNumber(ctx, objNumber), genNumber, ctx.EncKey, ctx.AES4Strings, ctx.E.R); err != nil {
 			return err
 		}
 	}
 
-	return writeObject(ctx, objNumber, genNumber, a.PDFString())
+	s, err := writePDFString(ctx, a)
+	if err != nil {
+		return err
+	}
+	return writeObject(ctx, objNumber, genNumber, s)
 }
 
 func writeStream(w *model.WriteContext, sd types.StreamDict) (int64, error) {
@@ -586,12 +506,25 @@ func writeStreamDictObject(ctx *model.Context, objNr, genNr int, sd types.Stream
 	}
 
 	// Sometimes a streamDicts length is a reference.
-	if ir := sd.IndirectRefEntry("Length"); ir != nil {
+	if ir := sd.IndirectRefEntry("Length"); ir != nil && (ctx.Write.Full == nil || sourceReferenceExists(ctx, *ir)) {
 		if err := handleIndirectLength(ctx, ir); err != nil {
 			return err
 		}
 	}
 
+	if ctx.Write.Full != nil {
+		ctx.Write.SetWriteOffset(objNr)
+	}
+	if err := writeOutputStream(ctx, writtenNumber(ctx, objNr), genNr, sd); err != nil {
+		return err
+	}
+	if inObjStream {
+		ctx.Write.WriteToObjectStream = true
+	}
+	return nil
+}
+
+func writeOutputStream(ctx *model.Context, objNr, genNr int, sd types.StreamDict) error {
 	var err error
 
 	// Unless the "Identity" crypt filter is used we have to encrypt.
@@ -608,6 +541,12 @@ func writeStreamDictObject(ctx *model.Context, objNr, genNr int, sd types.Stream
 					return err
 				}
 				sd.RawSource = nil
+			} else if ctx.Write.Full != nil && !aes {
+				// RC4 encrypts in place; the decoded source owns these bytes.
+				sd.Raw = append([]byte(nil), sd.Raw...)
+			}
+			if ctx.Write.Full != nil {
+				sd.Dict = maps.Clone(sd.Dict)
 			}
 			if sd.Raw, err = encryptStream(sd.Raw, objNr, genNr, ctx.EncKey, aes, ctx.E.R); err != nil {
 				return err
@@ -618,9 +557,12 @@ func writeStreamDictObject(ctx *model.Context, objNr, genNr int, sd types.Stream
 		}
 	}
 
-	ctx.Write.SetWriteOffset(objNr)
+	recordWrittenOffset(ctx.Write, objNr)
 
-	pdfString := sd.PDFString()
+	pdfString, err := writePDFString(ctx, sd.Dict)
+	if err != nil {
+		return err
+	}
 
 	h, b, t, err := writeStreamObject(ctx, objNr, genNr, sd, pdfString)
 	if err != nil {
@@ -631,10 +573,6 @@ func writeStreamDictObject(ctx *model.Context, objNr, genNr int, sd types.Stream
 
 	ctx.Write.Offset += written
 	ctx.Write.BinaryTotalSize += *sd.StreamLength
-
-	if inObjStream {
-		ctx.Write.WriteToObjectStream = true
-	}
 
 	if log.WriteEnabled() {
 		log.Write.Printf("writeStreamDictObject end: object #%d written=%d\n", objNr, written)
@@ -730,17 +668,6 @@ func writeDirectObject(c context.Context, ctx *model.Context, o types.Object) er
 	return nil
 }
 
-func writeNullObject(ctx *model.Context, objNumber, genNumber int) error {
-	// An indirect reference to nil is a corner case.
-	// Still, it is an object that will be written.
-	if err := writePDFNullObject(ctx, objNumber, genNumber); err != nil {
-		return err
-	}
-
-	// Ensure no entry in free list.
-	return ctx.UndeleteObject(objNumber)
-}
-
 func writeDeepDict(c context.Context, ctx *model.Context, d types.Dict, objNr, genNr int) error {
 	if err := contextutil.Check(c); err != nil {
 		return err
@@ -796,13 +723,17 @@ func writeDeepStreamDict(c context.Context, ctx *model.Context, sd *types.Stream
 	if err != nil {
 		return err
 	}
+	copySD := *sd
 	if encrypted {
-		if _, err := encryptDeepObject(c, *sd, objNr, genNr, ctx.EncKey, ctx.AES4Strings, ctx.E.R); err != nil {
+		if ctx.Write.Full != nil {
+			copySD.Dict = sd.Dict.Clone().(types.Dict)
+		}
+		if _, err := encryptDeepObject(c, copySD, writtenNumber(ctx, objNr), genNr, ctx.EncKey, ctx.AES4Strings, ctx.E.R); err != nil {
 			return err
 		}
 	}
 
-	if err := writeStreamDictObject(ctx, objNr, genNr, *sd); err != nil {
+	if err := writeStreamDictObject(ctx, objNr, genNr, copySD); err != nil {
 		return err
 	}
 
@@ -842,11 +773,22 @@ func writeDeepArray(c context.Context, ctx *model.Context, a types.Array, objNr,
 }
 
 func writeLazyObjectStreamObject(ctx *model.Context, objNr, genNr int, o types.LazyObjectStreamObject) error {
-	ok, err := writeToObjectStream(ctx, objNr, genNr)
+	ok, err := writeToObjectStream(ctx, objNr, genNr, o)
 	if err != nil || ok {
 		return err
 	}
 
+	if ctx.Write.Full != nil {
+		d, err := o.DecodedObject(ctx.Write.Full.Context)
+		if err != nil {
+			return err
+		}
+		s, err := writePDFString(ctx, d)
+		if err != nil {
+			return err
+		}
+		return writeObject(ctx, objNr, genNr, s)
+	}
 	data, err := o.GetData()
 	if err != nil {
 		return err
@@ -904,6 +846,9 @@ func writeIndirectObject(c context.Context, ctx *model.Context, ir types.Indirec
 	}
 	objNr := int(ir.ObjectNumber)
 	genNr := int(ir.GenerationNumber)
+	if ctx.Write.Full != nil && !sourceReferenceExists(ctx, ir) {
+		return nil
+	}
 
 	if ctx.Write.HasWriteOffset(objNr) {
 		if log.WriteEnabled() {
@@ -924,7 +869,7 @@ func writeIndirectObject(c context.Context, ctx *model.Context, ir types.Indirec
 
 	if o == nil {
 
-		if err = writeNullObject(ctx, objNr, genNr); err != nil {
+		if err = writePDFNullObject(ctx, objNr, genNr); err != nil {
 			return err
 		}
 

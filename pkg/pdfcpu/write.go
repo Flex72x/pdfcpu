@@ -71,7 +71,7 @@ func writeObjects(c context.Context, ctx *model.Context) error {
 		return err
 	}
 
-	return writeEncryptDict(ctx)
+	return writeEncryptDict(c, ctx)
 }
 
 func validateWriteContext(ctx *model.Context) error {
@@ -165,14 +165,15 @@ func writeContext(c context.Context, ctx *model.Context) (err error) {
 		log.Write.Printf("offset after writeHeader: %d\n", ctx.Write.Offset)
 	}
 
+	ctx.Write.Full = &model.FullWriteContext{
+		Context: c,
+		Numbers: make(map[int]int),
+		Entries: []model.WrittenXRefEntry{{Generation: types.FreeHeadGeneration}},
+	}
+	defer func() { ctx.Write.Full = nil }()
+
 	if err := runWritePhase(c, func() error { return writeObjects(c, ctx) }); err != nil {
 		return fmt.Errorf("write PDF: objects: %w", err)
-	}
-
-	// Mark redundant objects as free.
-	// eg. duplicate resources, compressed objects, linearization dicts..
-	if err = runWritePhase(c, func() error { return deleteRedundantObjects(c, ctx) }); err != nil {
-		return err
 	}
 
 	if err = runWritePhase(c, func() error { return writeXRef(c, ctx) }); err != nil {
@@ -465,7 +466,6 @@ func writeTrailerDict(ctx *model.Context) error {
 	}
 
 	w := ctx.Write
-	xRefTable := ctx.XRefTable
 
 	if _, err := w.WriteString("trailer"); err != nil {
 		return err
@@ -476,26 +476,13 @@ func writeTrailerDict(ctx *model.Context) error {
 	}
 
 	d := types.NewDict()
-	d.Insert("Size", types.Integer(*xRefTable.Size))
-	d.Insert("Root", *xRefTable.Root)
-
-	if xRefTable.Info != nil {
-		d.Insert("Info", *xRefTable.Info)
+	d.Insert("Size", types.Integer(writtenSize(ctx)))
+	setTrailerEntries(ctx, d)
+	text, err := writePDFString(ctx, d)
+	if err != nil {
+		return err
 	}
-
-	if ctx.Encrypt != nil && ctx.EncKey != nil {
-		d.Insert("Encrypt", *ctx.Encrypt)
-	}
-
-	if xRefTable.ID != nil {
-		d.Insert("ID", xRefTable.ID)
-	}
-
-	if ctx.Write.Increment {
-		d.Insert("Prev", types.Integer(*ctx.Write.OffsetPrevXRef))
-	}
-
-	if _, err := w.WriteString(d.PDFString()); err != nil {
+	if _, err := w.WriteString(text); err != nil {
 		return err
 	}
 
@@ -504,6 +491,22 @@ func writeTrailerDict(ctx *model.Context) error {
 	}
 
 	return nil
+}
+
+func setTrailerEntries(ctx *model.Context, d types.Dict) {
+	d.Insert("Root", *ctx.Root)
+	if ctx.Info != nil {
+		d.Insert("Info", *ctx.Info)
+	}
+	if ctx.Encrypt != nil && ctx.EncKey != nil {
+		d.Insert("Encrypt", *ctx.Encrypt)
+	}
+	if ctx.ID != nil {
+		d.Insert("ID", ctx.ID)
+	}
+	if ctx.Write.Increment {
+		d.Insert("Prev", types.Integer(*ctx.Write.OffsetPrevXRef))
+	}
 }
 
 func writeXRefSubsection(c context.Context, ctx *model.Context, start int, size int) error {
@@ -527,6 +530,17 @@ func writeXRefSubsection(c context.Context, ctx *model.Context, start int, size 
 			return err
 		}
 
+		if w.Full != nil {
+			entry := w.Full.Entries[i]
+			status := 'n'
+			if i == 0 {
+				status = 'f'
+			}
+			if _, err := fmt.Fprintf(w, "%010d %05d %c%2s", entry.Offset, entry.Generation, status, w.Eol); err != nil {
+				return err
+			}
+			continue
+		}
 		entry := ctx.XRefTable.Table[i]
 
 		if entry.Compressed {
@@ -561,110 +575,21 @@ func writeXRefSubsection(c context.Context, ctx *model.Context, start int, size 
 	return nil
 }
 
-func deleteRedundantObject(ctx *model.Context, objNr int) {
-	if len(ctx.Write.SelectedPages) == 0 &&
-		(ctx.Optimize.IsDuplicateFontObject(objNr) || ctx.Optimize.IsDuplicateImageObject(objNr)) {
-		ctx.FreeObject(objNr)
-	}
-
-	if ctx.IsLinearizationObject(objNr) || ctx.Optimize.IsDuplicateInfoObject(objNr) ||
-		ctx.Read.IsObjectStreamObject(objNr) {
-		ctx.FreeObject(objNr)
-	}
-
-}
-
-func detectLinearizationObjs(xRefTable *model.XRefTable, entry *model.XRefTableEntry, i int) {
-	if _, ok := entry.Object.(types.StreamDict); ok {
-
-		if *entry.Offset == *xRefTable.OffsetPrimaryHintTable {
-			xRefTable.LinearizationObjs[i] = true
-			if log.WriteEnabled() {
-				log.Write.Printf("detectLinearizationObjs: primaryHintTable at obj #%d\n", i)
-			}
-		}
-
-		if xRefTable.OffsetOverflowHintTable != nil &&
-			*entry.Offset == *xRefTable.OffsetOverflowHintTable {
-			xRefTable.LinearizationObjs[i] = true
-			if log.WriteEnabled() {
-				log.Write.Printf("detectLinearizationObjs: overflowHintTable at obj #%d\n", i)
-			}
-		}
-
-	}
-}
-
-func deleteRedundantObjects(c context.Context, ctx *model.Context) error {
-	if err := contextutil.Check(c); err != nil {
-		return err
-	}
-	if ctx.Optimize == nil {
-		return nil
-	}
-
-	xRefTable := ctx.XRefTable
-
-	if log.WriteEnabled() {
-		log.Write.Printf("deleteRedundantObjects begin: Size=%d\n", *xRefTable.Size)
-	}
-
-	for i := 0; i < *xRefTable.Size; i++ {
-		if err := contextutil.Check(c); err != nil {
-			return err
-		}
-
-		// Missing object remains missing.
-		entry, found := xRefTable.Find(i)
-		if !found {
-			continue
-		}
-
-		// Free object
-		if entry.Free {
-			continue
-		}
-
-		// Object written
-		if ctx.Write.HasWriteOffset(i) {
-			// Resources may be cross referenced from different objects
-			// eg. font descriptors may be shared by different font dicts.
-			// Try to remove this object from the list of the potential duplicate objects.
-			if log.WriteEnabled() {
-				log.Write.Printf("deleteRedundantObjects: remove duplicate obj #%d\n", i)
-			}
-			delete(ctx.Optimize.DuplicateFontObjs, i)
-			delete(ctx.Optimize.DuplicateImageObjs, i)
-			delete(ctx.Optimize.DuplicateInfoObjects, i)
-			continue
-		}
-
-		// Object not written
-
-		if ctx.Read.Linearized && entry.Offset != nil {
-			// This block applies to pre existing objects only.
-			// Since there is no type entry for stream dicts associated with linearization dicts
-			// we have to check every StreamDict that has not been written.
-			detectLinearizationObjs(xRefTable, entry, i)
-		}
-
-		deleteRedundantObject(ctx, i)
-	}
-
-	if log.WriteEnabled() {
-		log.Write.Println("deleteRedundantObjects end")
-	}
-	return nil
-}
-
 func sortedWritableKeys(c context.Context, ctx *model.Context) ([]int, error) {
+	if ctx.Write.Full != nil {
+		keys := make([]int, writtenSize(ctx))
+		for i := range keys {
+			keys[i] = i
+		}
+		return keys, nil
+	}
 	var keys []int
 
-	for i, e := range ctx.Table {
+	for i := range ctx.Table {
 		if err := contextutil.Check(c); err != nil {
 			return nil, err
 		}
-		if !ctx.Write.Increment && e.Free || ctx.Write.HasWriteOffset(i) {
+		if ctx.Write.HasWriteOffset(i) {
 			keys = append(keys, i)
 		}
 	}
@@ -794,46 +719,58 @@ func createXRefStream(c context.Context, ctx *model.Context, i1, i2, i3 int, obj
 		}
 
 		j := objNrs[i]
-		entry := xRefTable.Table[j]
 		var s1, s2, s3 []byte
-
-		if entry.Free {
-
-			// unused
-			if log.WriteEnabled() {
-				log.Write.Printf("createXRefStream: unused i=%d nextFreeAt:%d gen:%d\n", j, int(*entry.Offset), int(*entry.Generation))
+		if ctx.Write.Full != nil {
+			entry := ctx.Write.Full.Entries[j]
+			typ, offset, gen := int64(1), entry.Offset, int64(entry.Generation)
+			if j == 0 {
+				typ = 0
+			} else if entry.ObjectStream != 0 {
+				typ, offset, gen = 2, int64(entry.ObjectStream), int64(entry.ObjectStreamIndex)
 			}
-
-			s1 = int64ToBuf(0, i1)
-			s2 = int64ToBuf(*entry.Offset, i2)
-			s3 = int64ToBuf(int64(*entry.Generation), i3)
-
-		} else if entry.Compressed {
-
-			// in use, compressed into object stream
-			if log.WriteEnabled() {
-				log.Write.Printf("createXRefStream: compressed i=%d at objstr %d[%d]\n", j, int(*entry.ObjectStream), int(*entry.ObjectStreamInd))
-			}
-
-			s1 = int64ToBuf(2, i1)
-			s2 = int64ToBuf(int64(*entry.ObjectStream), i2)
-			s3 = int64ToBuf(int64(*entry.ObjectStreamInd), i3)
-
+			s1, s2, s3 = int64ToBuf(typ, i1), int64ToBuf(offset, i2), int64ToBuf(gen, i3)
 		} else {
+			entry := xRefTable.Table[j]
 
-			off, found := ctx.Write.Table[j]
-			if !found {
-				return nil, nil, fmt.Errorf("missing write offset for obj #%d", i)
+			if entry.Free {
+
+				// unused
+				if log.WriteEnabled() {
+					log.Write.Printf("createXRefStream: unused i=%d nextFreeAt:%d gen:%d\n", j, int(*entry.Offset), int(*entry.Generation))
+				}
+
+				s1 = int64ToBuf(0, i1)
+				s2 = int64ToBuf(*entry.Offset, i2)
+				s3 = int64ToBuf(int64(*entry.Generation), i3)
+
+			} else if entry.Compressed {
+
+				// in use, compressed into object stream
+				if log.WriteEnabled() {
+					log.Write.Printf("createXRefStream: compressed i=%d at objstr %d[%d]\n", j, int(*entry.ObjectStream), int(*entry.ObjectStreamInd))
+				}
+
+				s1 = int64ToBuf(2, i1)
+				s2 = int64ToBuf(int64(*entry.ObjectStream), i2)
+				s3 = int64ToBuf(int64(*entry.ObjectStreamInd), i3)
+
+			} else {
+
+				off, found := ctx.Write.Table[j]
+				if !found {
+					return nil, nil, fmt.Errorf("missing write offset for obj #%d", i)
+				}
+
+				// in use, uncompressed
+				if log.WriteEnabled() {
+					log.Write.Printf("createXRefStream: used i=%d offset:%d gen:%d\n", j, int(off), int(*entry.Generation))
+				}
+
+				s1 = int64ToBuf(1, i1)
+				s2 = int64ToBuf(off, i2)
+				s3 = int64ToBuf(int64(*entry.Generation), i3)
+
 			}
-
-			// in use, uncompressed
-			if log.WriteEnabled() {
-				log.Write.Printf("createXRefStream: used i=%d offset:%d gen:%d\n", j, int(off), int(*entry.Generation))
-			}
-
-			s1 = int64ToBuf(1, i1)
-			s2 = int64ToBuf(off, i2)
-			s3 = int64ToBuf(int64(*entry.Generation), i3)
 
 		}
 
@@ -874,19 +811,7 @@ func newXRefStreamDict(ctx *model.Context) *types.XRefStreamDict {
 	sd.Insert("Type", types.Name("XRef"))
 	sd.Insert("Filter", types.Name(filter.Flate))
 	sd.FilterPipeline = []types.PDFFilter{{Name: filter.Flate, DecodeParms: nil}}
-	sd.Insert("Root", *ctx.Root)
-	if ctx.Info != nil {
-		sd.Insert("Info", *ctx.Info)
-	}
-	if ctx.ID != nil {
-		sd.Insert("ID", ctx.ID)
-	}
-	if ctx.Encrypt != nil && ctx.EncKey != nil {
-		sd.Insert("Encrypt", *ctx.Encrypt)
-	}
-	if ctx.Write.Increment {
-		sd.Insert("Prev", types.Integer(*ctx.Write.OffsetPrevXRef))
-	}
+	setTrailerEntries(ctx, sd.Dict)
 	return &types.XRefStreamDict{StreamDict: sd}
 }
 
@@ -895,27 +820,29 @@ func writeXRefStream(c context.Context, ctx *model.Context) error {
 		log.Write.Println("writeXRefStream begin")
 	}
 
-	xRefTable := ctx.XRefTable
 	xRefStreamDict := newXRefStreamDict(ctx)
-	xRefTableEntry := model.NewXRefTableEntryGen0(*xRefStreamDict)
-
-	// Reuse free objects (including recycled objects from this run).
-	objNumber, err := xRefTable.InsertAndUseRecycled(*xRefTableEntry)
-	if err != nil {
-		return err
+	var objNumber int
+	if ctx.Write.Full != nil {
+		objNumber = appendWrittenEntry(ctx.Write, 0)
+	} else {
+		entry := model.NewXRefTableEntryGen0(*xRefStreamDict)
+		var err error
+		objNumber, err = ctx.InsertAndUseRecycled(*entry)
+		if err != nil {
+			return err
+		}
 	}
+	xRefStreamDict.Insert("Size", types.Integer(writtenSize(ctx)))
 
-	xRefStreamDict.Insert("Size", types.Integer(*xRefTable.Size))
-
-	// Include xref stream dict obj within xref stream dict.
+	// Include the xref stream itself in the cross-reference data.
 	offset := ctx.Write.Offset
-	ctx.Write.SetWriteOffset(objNumber)
+	recordWrittenOffset(ctx.Write, objNumber)
 	objNrs, err := sortedWritableKeys(c, ctx)
 	if err != nil {
 		return err
 	}
 
-	i2Base := int64(*ctx.Size)
+	i2Base := int64(writtenSize(ctx))
 	if offset > i2Base {
 		i2Base = offset
 	}
@@ -953,7 +880,7 @@ func writeXRefStream(c context.Context, ctx *model.Context) error {
 		log.Write.Printf("writeXRefStream: xRefStreamDict: %s\n", xRefStreamDict)
 	}
 
-	if err = writeStreamDictObject(ctx, objNumber, 0, xRefStreamDict.StreamDict); err != nil {
+	if err = writeOutputStream(ctx, objNumber, 0, xRefStreamDict.StreamDict); err != nil {
 		return err
 	}
 
@@ -982,7 +909,7 @@ func writeXRefStream(c context.Context, ctx *model.Context) error {
 	return nil
 }
 
-func writeEncryptDict(ctx *model.Context) error {
+func writeEncryptDict(c context.Context, ctx *model.Context) error {
 	// Bail out unless we really have to write encrypted.
 	if ctx.Encrypt == nil || ctx.EncKey == nil {
 		return nil
@@ -1004,8 +931,19 @@ func writeEncryptDict(ctx *model.Context) error {
 		return fmt.Errorf("encryption dictionary obj#%d: %w", objNumber, ErrMalformedEncryption)
 	}
 
-	if err := writeObject(ctx, objNumber, genNumber, d.PDFString()); err != nil {
+	text, err := writePDFString(ctx, d)
+	if err != nil {
+		return fmt.Errorf("encryption dictionary obj#%d: serialize: %w", objNumber, err)
+	}
+	if err := writeObject(ctx, objNumber, genNumber, text); err != nil {
 		return fmt.Errorf("encryption dictionary obj#%d: write: %w", objNumber, err)
+	}
+	// Bootstrap integers can be indirect. Serialize their targets outside
+	// object streams so readers can obtain the key before decrypting streams.
+	if ctx.Write.Full != nil {
+		if err := writeDirectDict(c, ctx, d); err != nil {
+			return fmt.Errorf("encryption dictionary obj#%d: write references: %w", objNumber, err)
+		}
 	}
 	return nil
 }
@@ -1183,6 +1121,16 @@ func handleEncryption(ctx *model.Context) error {
 func writeXRef(c context.Context, ctx *model.Context) error {
 	if err := contextutil.Check(c); err != nil {
 		return err
+	}
+	if ctx.Write.Full != nil {
+		// Root and Encrypt are already written. Info may have been omitted
+		// by the object writer, for example in a PDF 2.0 document.
+		if ctx.Info != nil {
+			writtenReference(ctx, *ctx.Info)
+		}
+		if err := writeUnresolvedReferences(c, ctx); err != nil {
+			return err
+		}
 	}
 	if ctx.WriteXRefStream {
 		// Write cross reference stream and generate objectstreams.

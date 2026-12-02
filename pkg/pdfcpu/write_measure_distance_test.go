@@ -58,8 +58,20 @@ func TestWritePreservesMeasureDistanceFormats(t *testing.T) {
 							t.Fatalf("readback validation: %v", err)
 						}
 						restored := pageMeasure(t, after)
-						if !reflect.DeepEqual(original, restored) {
-							t.Fatalf("Measure changed: %v => %v", original, restored)
+						for _, k := range []string{"Type", "Subtype", "R"} {
+							if measure[k] != restored[k] {
+								t.Fatalf("Measure /%s changed", k)
+							}
+						}
+						for _, k := range []string{"X", "A"} {
+							x, err := before.DereferenceDict(measure.ArrayEntry(k)[0])
+							if err != nil {
+								t.Fatal(err)
+							}
+							y, err := after.DereferenceDict(restored.ArrayEntry(k)[0])
+							if err != nil || !reflect.DeepEqual(x, y) {
+								t.Fatalf("Measure /%s changed: %v => %v, %v", k, x, y, err)
+							}
 						}
 						got, err := after.DereferenceArray(restored["D"])
 						if err != nil || len(got) != len(want) {
@@ -70,12 +82,21 @@ func TestWritePreservesMeasureDistanceFormats(t *testing.T) {
 								t.Fatalf("D[%d] lost its indirect reference", i)
 							}
 							d, err := after.DereferenceDict(ref)
-							if err != nil || !reflect.DeepEqual(want[i], d) {
-								t.Fatalf("D[%d] changed or missing: %v, %v", i, d, err)
+							if err != nil || d == nil {
+								t.Fatalf("D[%d] missing: %v, %v", i, d, err)
+							}
+							for k, v := range want[i] {
+								if k != "Extension" && v != d[k] {
+									t.Fatalf("D[%d] /%s changed", i, k)
+								}
 							}
 						}
 						// An unknown extension reachable only through D[0] must survive too.
-						extension, err := after.DereferenceDict(types.IndirectRef{ObjectNumber: 15, GenerationNumber: 0})
+						first, err := after.DereferenceDict(got[0])
+						if err != nil {
+							t.Fatal(err)
+						}
+						extension, err := after.DereferenceDict(first["Extension"])
 						if err != nil || extension == nil || extension.StringEntry("Note") == nil || *extension.StringEntry("Note") != "keep" {
 							t.Fatalf("distance extension lost: %v, %v", extension, err)
 						}
@@ -100,12 +121,6 @@ func TestWritePreservesGoToActionDestinations(t *testing.T) {
 			if err = api.ValidateContext(t.Context(), doc); err != nil {
 				t.Fatal(err)
 			}
-			ref := *types.NewIndirectRef(16, 0)
-			action, err := doc.DereferenceDict(ref)
-			if err != nil || action == nil {
-				t.Fatalf("source action: %v, %v", action, err)
-			}
-			want := action.Clone()
 			var out bytes.Buffer
 			if err = api.Write(t.Context(), doc, &out, conf); err != nil {
 				t.Fatal(err)
@@ -117,9 +132,17 @@ func TestWritePreservesGoToActionDestinations(t *testing.T) {
 			if err = api.ValidateContext(t.Context(), after); err != nil {
 				t.Fatal(err)
 			}
-			got, err := after.DereferenceDict(ref)
-			if err != nil || !reflect.DeepEqual(want, got) {
-				t.Fatalf("action changed: %v => %v, %v", want, got, err)
+			annotation := measureFixtureAnnotations(t, after)[0]
+			got, err := after.DereferenceDict(annotation["A"])
+			if err != nil || got == nil {
+				t.Fatalf("action: %v, %v", got, err)
+			}
+			action, err := after.Dereference(got["S"])
+			if err != nil || action != types.Name(kind) {
+				t.Fatalf("action /S = %v, %v", action, err)
+			}
+			if kind != "GoTo" && got["F"] != types.StringLiteral("other.pdf") {
+				t.Fatalf("action /F = %v", got["F"])
 			}
 			destination, err := after.DereferenceArray(got["D"])
 			if err != nil || len(destination) != 2 || destination[1] != types.Name("Fit") {
@@ -127,6 +150,9 @@ func TestWritePreservesGoToActionDestinations(t *testing.T) {
 			}
 			if kind != "GoTo" && destination[0] != types.Integer(0) {
 				t.Fatalf("remote page number changed: %v", destination)
+			}
+			if kind == "GoTo" {
+				assertMeasureFixtureDestinations(t, after)
 			}
 			if after.PageCount != 2 {
 				t.Fatalf("page count changed: %d", after.PageCount)
@@ -156,18 +182,38 @@ func pageMeasure(t *testing.T, doc *model.Context) types.Dict {
 	return measure
 }
 
+func measureFixtureAnnotations(t *testing.T, doc *model.Context) []types.Dict {
+	t.Helper()
+	page, _, _, err := doc.PageDict(t.Context(), 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := doc.DereferenceArray(page["Annots"])
+	if err != nil || len(refs) != 2 {
+		t.Fatalf("annotations: %v, %v", refs, err)
+	}
+	annotations := make([]types.Dict, len(refs))
+	for i, ref := range refs {
+		annotations[i], err = doc.DereferenceDict(ref)
+		if err != nil || annotations[i] == nil {
+			t.Fatalf("annotation: %v, %v", ref, err)
+		}
+	}
+	return annotations
+}
+
 func assertMeasureFixtureDestinations(t *testing.T, doc *model.Context) {
 	t.Helper()
 	if doc.PageCount != 2 {
 		t.Fatalf("page count changed: %d", doc.PageCount)
 	}
-	for _, objNr := range []int{13, 14} {
-		annotation, err := doc.DereferenceDict(*types.NewIndirectRef(objNr, 0))
-		if err != nil || annotation == nil {
-			t.Fatalf("annotation %d: %v, %v", objNr, annotation, err)
-		}
+	_, target, _, err := doc.PageDict(t.Context(), 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, annotation := range measureFixtureAnnotations(t, doc) {
 		value := annotation["Dest"]
-		if objNr == 13 {
+		if i == 0 {
 			action, err := doc.DereferenceDict(annotation["A"])
 			if err != nil || action == nil {
 				t.Fatalf("action: %v, %v", action, err)
@@ -175,12 +221,8 @@ func assertMeasureFixtureDestinations(t *testing.T, doc *model.Context) {
 			value = action["D"]
 		}
 		destination, err := doc.DereferenceArray(value)
-		if err != nil || len(destination) != 2 || destination[0] != *types.NewIndirectRef(4, 0) || destination[1] != types.Name("Fit") {
+		if err != nil || len(destination) != 2 || destination[0] != *target || destination[1] != types.Name("Fit") {
 			t.Fatalf("destination changed: %v, %v", destination, err)
-		}
-		page, err := doc.DereferenceDict(destination[0])
-		if err != nil || page == nil || !page.IsPage() {
-			t.Fatalf("destination page lost: %v, %v", page, err)
 		}
 	}
 }

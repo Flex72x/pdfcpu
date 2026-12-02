@@ -249,13 +249,20 @@ func TestWriteContextPreservesIndirectInfoEntries(t *testing.T) {
 	d["Producer"] = *producerRef
 	output := writeInfoContext(t, ctx)
 
-	for _, want := range []string{
-		"/Producer " + producerRef.PDFString(),
-		strings.TrimSuffix(producerRef.PDFString(), " R") + " obj",
-		producer.PDFString(),
-	} {
-		if !bytes.Contains(output, []byte(want)) {
-			t.Fatalf("serialized output does not contain %q", want)
-		}
+	if got := d["Producer"]; got != *producerRef {
+		t.Fatalf("source /Producer changed to %v", got)
+	}
+	read, err := Read(t.Context(), bytes.NewReader(output), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := infoDictForContext(t, read)
+	ref := out.IndirectRefEntry("Producer")
+	if ref == nil {
+		t.Fatal("output /Producer is not an indirect reference")
+	}
+	got, err := read.Dereference(*ref)
+	if err != nil || got == nil || !strings.EqualFold(got.PDFString(), producer.PDFString()) {
+		t.Fatalf("output /Producer = %v, %v; want %v", got, err, producer)
 	}
 }

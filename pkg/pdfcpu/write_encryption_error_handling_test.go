@@ -127,7 +127,7 @@ func TestWriteEncryptDictRejectsMissingDictionary(t *testing.T) {
 	ctx.Encrypt = types.NewIndirectRef(7, 0)
 	ctx.EncKey = []byte{1}
 
-	err := writeEncryptDict(ctx)
+	err := writeEncryptDict(t.Context(), ctx)
 	if !errors.Is(err, ErrMalformedEncryption) {
 		t.Fatalf("got %v, want %v", err, ErrMalformedEncryption)
 	}
@@ -146,7 +146,7 @@ func TestWriteEncryptDictClassifiesWrongTypeDictionary(t *testing.T) {
 	ctx.EncKey = []byte{1}
 	ctx.Table[7] = model.NewXRefTableEntryGen0(types.Integer(1))
 
-	err := writeEncryptDict(ctx)
+	err := writeEncryptDict(t.Context(), ctx)
 	if !errors.Is(err, model.ErrWrongTypeEncryptDictObject) {
 		t.Fatalf("got %v, want %v", err, model.ErrWrongTypeEncryptDictObject)
 	}
@@ -159,10 +159,10 @@ func TestWriteEncryptDictClassifiesWrongTypeDictionary(t *testing.T) {
 func TestWriteEncryptionPreservesDictionaryReadError(t *testing.T) {
 	tests := []struct {
 		name string
-		fn   func(*model.Context) error
+		fn   func(context.Context, *model.Context) error
 	}{
 		{name: "write dictionary", fn: writeEncryptDict},
-		{name: "update dictionary", fn: updateEncryption},
+		{name: "update dictionary", fn: func(_ context.Context, ctx *model.Context) error { return updateEncryption(ctx) }},
 	}
 
 	for _, tt := range tests {
@@ -173,7 +173,7 @@ func TestWriteEncryptionPreservesDictionaryReadError(t *testing.T) {
 			ctx.EncKey = []byte{1}
 			ctx.Table[7] = model.NewXRefTableEntryGen0(failingEncryptionDictionaryObject(readErr))
 
-			err := tt.fn(ctx)
+			err := tt.fn(t.Context(), ctx)
 			if !errors.Is(err, readErr) {
 				t.Fatalf("got %v, want %v", err, readErr)
 			}
@@ -196,7 +196,7 @@ func TestWriteEncryptDictPreservesWriteFailure(t *testing.T) {
 	writeErr := errors.New("write failed")
 	ctx.Write.Writer = bufio.NewWriterSize(encryptionFailingWriter{writeErr}, 1)
 
-	err := writeEncryptDict(ctx)
+	err := writeEncryptDict(t.Context(), ctx)
 	if !errors.Is(err, writeErr) {
 		t.Fatalf("got %v, want %v", err, writeErr)
 	}

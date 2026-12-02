@@ -19,6 +19,7 @@ package model
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -608,7 +609,25 @@ func (oc *OptimizationContext) collectImageInfo(logStr []string) []string {
 }
 
 // WriteContext represents the context for writing a PDF file.
+// WrittenXRefEntry describes an entry in the output of a full rewrite.
+type WrittenXRefEntry struct {
+	Offset            int64
+	Generation        int
+	ObjectStream      int
+	ObjectStreamIndex int
+}
+
+// FullWriteContext owns output numbering and xref data for a full rewrite.
+type FullWriteContext struct {
+	Context            context.Context
+	Numbers            map[int]int        // source object number -> output object number
+	Entries            []WrittenXRefEntry // indexed by output object number; 0 is free
+	ObjectStreamNumber int
+	ObjectStream       types.ObjectStreamDict
+}
+
 type WriteContext struct {
+	Full *FullWriteContext
 
 	// The PDF-File which gets generated.
 	*bufio.Writer                     // writer associated with Fp
@@ -625,7 +644,6 @@ type WriteContext struct {
 	OffsetSigByteRange  int64         // write offset of signature dict value for "ByteRange"
 	OffsetSigContents   int64         // write offset of signature dict value for "Contents"
 	WriteToObjectStream bool          // if true start to embed objects into object streams and obey ObjectStreamMaxObjects
-	CurrentObjStream    *int          // if not nil, any new non-stream-object gets added to the object stream with this object number
 	Eol                 string        // end of line char sequence
 	Increment           bool          // write context as PDF increment
 	ObjNrs              []int         // increment candidate object numbers

@@ -44,7 +44,7 @@ func streamSourceDocument(t *testing.T) (*model.Context, int, []byte) {
 }
 
 func TestFileBackedStreamWriterRoundTrip(t *testing.T) {
-	doc, number, original := streamSourceDocument(t)
+	doc, _, original := streamSourceDocument(t)
 	var output bytes.Buffer
 	if err := Write(t.Context(), doc, &output, doc.Configuration); err != nil {
 		t.Fatal(err)
@@ -56,10 +56,12 @@ func TestFileBackedStreamWriterRoundTrip(t *testing.T) {
 	if err := ValidateContext(t.Context(), readback); err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := readback.FindTableEntry(number, 0)
-	if !ok || !bytes.Equal(entry.Object.(types.StreamDict).Raw, original) {
-		t.Fatal("file-backed stream changed encoded bytes")
+	for _, entry := range readback.Table {
+		if stream, ok := entry.Object.(types.StreamDict); ok && bytes.Equal(stream.Raw, original) {
+			return
+		}
 	}
+	t.Fatal("file-backed stream changed encoded bytes")
 }
 
 type cancelStreamSink struct {
