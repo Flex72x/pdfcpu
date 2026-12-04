@@ -694,6 +694,7 @@ func validateNameTreeDictNamesEntry(c context.Context, xRefTable *model.XRefTabl
 	}
 
 	var key, firstKey, lastKey string
+	var outOfOrder bool
 
 	for i := 0; i < entries; i++ {
 		if err := contextutil.Check(c); err != nil {
@@ -719,8 +720,10 @@ func validateNameTreeDictNamesEntry(c context.Context, xRefTable *model.XRefTabl
 
 			key = *k
 
-			if firstKey == "" {
+			if i == 0 {
 				firstKey = key
+			} else if key < lastKey {
+				outOfOrder = true
 			}
 
 			lastKey = key
@@ -737,6 +740,9 @@ func validateNameTreeDictNamesEntry(c context.Context, xRefTable *model.XRefTabl
 
 	}
 
+	if outOfOrder && xRefTable.ValidationMode == model.ValidationRelaxed {
+		firstKey, lastKey = node.SortNames()
+	}
 	return firstKey, lastKey, nil
 }
 

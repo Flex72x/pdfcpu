@@ -17,10 +17,12 @@ limitations under the License.
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/pdfcpu/pdfcpu/internal/contextutil"
@@ -135,6 +137,16 @@ func (n *Node) AppendToNames(k string, v types.Object) {
 	} else {
 		n.Names = append(n.Names, entry{k, v})
 	}
+}
+
+// SortNames repairs an out-of-order leaf before lookup or serialization. Equal
+// keys retain their input order so the first collected value still wins.
+func (n *Node) SortNames() (first, last string) {
+	if len(n.Names) == 0 {
+		return "", ""
+	}
+	slices.SortStableFunc(n.Names, func(a, b entry) int { return cmp.Compare(a.k, b.k) })
+	return n.Names[0].k, n.Names[len(n.Names)-1].k
 }
 
 // NameMap maps name-tree keys to their associated dictionaries.

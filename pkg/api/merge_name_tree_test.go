@@ -110,3 +110,52 @@ func TestMergeSortedNameTreesPreservesDestinations(t *testing.T) {
 	}
 	checkMergedNameTree(t, ctx, count)
 }
+
+func TestRewriteOrdersUnsortedDestinationNames(t *testing.T) {
+	ctx := t.Context()
+	input := mergeNameTreePDF("a", 3)
+	input = bytes.Replace(input, []byte("(a0000)"), []byte("(a0003)"), 1)
+	conf := model.NewStatelessConfiguration()
+	conf.ValidationMode = model.ValidationRelaxed
+	conf.Offline = true
+	doc, err := ReadAndValidate(ctx, bytes.NewReader(input), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{"a0001", "a0002", "a0003"}
+	for _, key := range keys {
+		if _, ok, err := doc.Names["Dests"].Value(ctx, key); err != nil || !ok {
+			t.Fatalf("destination %q: found=%t, err=%v", key, ok, err)
+		}
+	}
+	var output bytes.Buffer
+	if err := Write(ctx, doc, &output, conf); err != nil {
+		t.Fatal(err)
+	}
+	written, err := ReadContext(ctx, bytes.NewReader(output.Bytes()), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := written.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := written.DereferenceDict(catalog["Names"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	destinations, err := written.DereferenceDict(names["Dests"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs := destinations.ArrayEntry("Names")
+	if len(pairs) != 2*len(keys) {
+		t.Fatalf("destination count = %d, want %d", len(pairs)/2, len(keys))
+	}
+	for i, want := range keys {
+		got, err := types.StringOrHexLiteral(pairs[i*2])
+		if err != nil || got == nil || *got != want {
+			t.Fatalf("destination %d: got %v, want %q (%v)", i, got, want, err)
+		}
+	}
+}
