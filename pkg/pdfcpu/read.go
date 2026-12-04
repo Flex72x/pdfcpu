@@ -4217,8 +4217,15 @@ func setupEncryptionKey(ctx *model.Context, d types.Dict) (err error) {
 	// Older readers assumed 40 bits for RC4 V=4 with no file key length.
 	// Retry that derivation only after credential verification fails.
 	if ctx.E.V == 4 && (ctx.E.R == 3 || ctx.E.R == 4) && ctx.E.L != 40 &&
-		!ctx.AES4Streams && !ctx.AES4Strings && !ctx.AES4EmbeddedStreams && !d.HasEntry("Length") &&
+		!ctx.AES4Streams && !ctx.AES4Strings && !ctx.AES4EmbeddedStreams &&
 		(errors.Is(err, ErrWrongPassword) || errors.Is(err, ErrOwnerPasswordRequired)) {
+		declaredLength, lengthErr := encryptionIntegerEntry(ctx, d, "Length", "encrypt dict")
+		if lengthErr != nil {
+			return fmt.Errorf("parse encryption dictionary: %w", attributeEncryptionError(ctx, lengthErr))
+		}
+		if declaredLength != nil {
+			return err
+		}
 		length := ctx.E.L
 		ctx.E.L = 40
 		fallbackErr := authenticateEncryptionKey(ctx)

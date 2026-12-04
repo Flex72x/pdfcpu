@@ -223,21 +223,23 @@ func TestValidateEncryptLengthPublicKeyV4(t *testing.T) {
 func TestV4RC440WithoutEncryptLength(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name        string
-		filter      string
-		filterBytes int
+		name         string
+		filter       string
+		filterBytes  int
+		indirectNull bool
 	}{
-		{"standard filter", "StdCF", 5},
-		{"custom filter", "CompatCF", 5},
-		{"legacy declared 128-bit filter", "StdCF", 16},
+		{name: "standard filter", filter: "StdCF", filterBytes: 5},
+		{name: "custom filter", filter: "CompatCF", filterBytes: 5},
+		{name: "legacy declared 128-bit filter", filter: "StdCF", filterBytes: 16},
+		{name: "indirect null file length", filter: "StdCF", filterBytes: 16, indirectNull: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			testV4RC440WithoutEncryptLength(t, tt.filter, tt.filterBytes)
+			testV4RC440WithoutEncryptLength(t, tt.filter, tt.filterBytes, tt.indirectNull)
 		})
 	}
 }
 
-func testV4RC440WithoutEncryptLength(t *testing.T, filterName string, filterBytes int) {
+func testV4RC440WithoutEncryptLength(t *testing.T, filterName string, filterBytes int, indirectNull bool) {
 	t.Helper()
 	version := model.V17
 	writer, err := model.NewContext(bytes.NewReader(nil), model.NewStatelessConfiguration())
@@ -265,6 +267,14 @@ func testV4RC440WithoutEncryptLength(t *testing.T, filterName string, filterByte
 	}
 	reader.HeaderVersion = &version
 	reader.ID = types.Array{types.NewHexLiteral(id), types.NewHexLiteral(id)}
+	lengthRef := *types.NewIndirectRef(10, 0)
+	if indirectNull {
+		reader.Table[lengthRef.ObjectNumber.Value()] = model.NewXRefTableEntryGen0(nil)
+		d["Length"] = lengthRef
+		if err := materializeEncryptionIntegers(t.Context(), reader, d); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	reader.UserPW = "secret"
 	if err := setupEncryptionKey(reader, d); err != nil {
@@ -290,6 +300,21 @@ func testV4RC440WithoutEncryptLength(t *testing.T, filterName string, filterByte
 	d["Length"] = types.Integer(40)
 	if err := setupEncryptionKey(reader, d); err != nil {
 		t.Fatalf("explicit 40-bit file key length was rejected: %v", err)
+	}
+
+	d["Length"] = lengthRef
+	for _, tt := range []struct {
+		length types.Object
+		err    error
+	}{
+		{types.Integer(128), ErrWrongPassword},
+		{types.Integer(40), nil},
+		{types.Name("invalid"), ErrMalformedEncryption},
+	} {
+		reader.Table[lengthRef.ObjectNumber.Value()] = model.NewXRefTableEntryGen0(tt.length)
+		if err := setupEncryptionKey(reader, d); !errors.Is(err, tt.err) {
+			t.Fatalf("indirect file key length %v: got %v, want %v", tt.length, err, tt.err)
+		}
 	}
 }
 
