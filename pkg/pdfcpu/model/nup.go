@@ -334,7 +334,7 @@ func (ctx *Context) TilePDFBytesForImposition(c context.Context, operation strin
 	}
 
 	// Retrieve content stream bytes.
-	bb, err := ctx.PageContent(d, pageNr)
+	bb, err := ctx.ReadPageContent(c, d, pageNr)
 	if errors.Is(err, ErrNoContent) {
 		// TODO render if has annotations.
 		return nil

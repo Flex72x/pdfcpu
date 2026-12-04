@@ -81,6 +81,49 @@ func TestPageResourcePruningWithMalformedContent(t *testing.T) {
 	}
 }
 
+func TestPageResourceLookupPreservesResourcesAfterPartialDecode(t *testing.T) {
+	second := []byte("BT /F2 10 Tf (second) Tj ET")
+	var buffer bytes.Buffer
+	writer := zlib.NewWriter(&buffer)
+	if _, err := writer.Write(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	truncated := bytes.Clone(buffer.Bytes())
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		err  error
+	}{
+		{"checksum", corruptZlibContent(t, second), zlib.ErrChecksum},
+		{"truncated", truncated, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := types.StreamDict{Raw: tc.raw, FilterPipeline: []types.PDFFilter{{Name: filter.Flate}}}
+			table, page := pageContentLimitFixture(stream, "array")
+			table.ValidationMode = ValidationRelaxed
+			table.Table[8] = NewXRefTableEntryGen0(types.StreamDict{Raw: []byte("BT /F1 10 Tf (first) Tj ET")})
+			page["Contents"] = types.Array{*types.NewIndirectRef(7, 0), *types.NewIndirectRef(8, 0)}
+			fonts := types.Dict{"F1": types.Dict{}, "F2": types.Dict{}}
+			resources := types.Dict{"Font": fonts}
+			if err := table.consolidateResourcesWithContent(t.Context(), page, resources, 1, true); err != nil {
+				t.Fatal(err)
+			}
+			if len(fonts) != 2 {
+				t.Fatalf("incomplete content pruned resources: %v", fonts)
+			}
+			if content, err := table.ReadPageContent(t.Context(), page, 1); content != nil || !errors.Is(err, tc.err) {
+				t.Fatalf("expected %v instead of partial content: %q, %v", tc.err, content, err)
+			}
+		})
+	}
+}
+
 func TestPageContentStateDoesNotSuppressSourceFailure(t *testing.T) {
 	cause := errors.New("backing close failed")
 	source := pageContentCloseFailure{data: corruptZlibContent(t, []byte("q Q")), cause: cause}

@@ -128,9 +128,9 @@ func WriteContext(c context.Context, ctx *model.Context) error {
 func writeContext(c context.Context, ctx *model.Context) (err error) {
 	// Create a writer for dirname and filename if not already supplied.
 	if ctx.Write.Writer == nil {
-		file, fileName, err := createWriteFile(ctx)
-		if err != nil {
-			return err
+		file, fileName, createErr := createWriteFile(ctx)
+		if createErr != nil {
+			return createErr
 		}
 		defer func() {
 			err = finishWriteFile(file, fileName, err)

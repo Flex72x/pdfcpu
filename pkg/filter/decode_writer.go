@@ -4,18 +4,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
+
+type DecodeOption uint8
+
+// RejectTruncatedFlate reports premature EOF in a Flate stream. Image
+// consumers otherwise keep the legacy compatibility with partial flushes.
+const RejectTruncatedFlate DecodeOption = 1
+
+// ErrTruncatedFlate identifies the premature end tolerated in compatibility mode.
+var ErrTruncatedFlate = errors.New("truncated Flate stream")
 
 // DecodeTo writes full decoded samples with the same limits and predictor
 // algorithms as Decode. Flate retains only zlib state and two rows; filters
 // needing whole-stream codecs retain their existing bounded decoder.
-func DecodeTo(name string, parms map[string]int, maxDecodeBytes int64, source io.Reader, destination io.Writer) (int64, error) {
+func DecodeTo(name string, parms map[string]int, maxDecodeBytes int64, source io.Reader, destination io.Writer, options ...DecodeOption) (int64, error) {
 	decoder, err := NewFilter(name, parms, maxDecodeBytes)
 	if err != nil {
 		return 0, err
 	}
 	if f, ok := decoder.(flate); ok {
-		return f.decodeTo(source, destination)
+		return f.decodeTo(source, destination, slices.Contains(options, RejectTruncatedFlate))
 	}
 	decoded, err := decoder.Decode(source)
 	if err != nil {
@@ -24,7 +34,7 @@ func DecodeTo(name string, parms map[string]int, maxDecodeBytes int64, source io
 	return io.CopyBuffer(destination, decoded, make([]byte, 32<<10))
 }
 
-func (f flate) decodeTo(source io.Reader, destination io.Writer) (total int64, err error) {
+func (f flate) decodeTo(source io.Reader, destination io.Writer, rejectTruncated bool) (total int64, err error) {
 	rc, err := AcquireZlibReader(source)
 	if err != nil {
 		return 0, err
@@ -43,8 +53,12 @@ func (f flate) decodeTo(source io.Reader, destination io.Writer) (total int64, e
 			err = ErrDecodeLimitExceeded
 		}
 		if errors.Is(err, io.ErrUnexpectedEOF) {
-			logUnexpectedEOFFlateDecode()
-			err = nil
+			if !rejectTruncated {
+				logUnexpectedEOFFlateDecode()
+				err = nil
+			} else if errors.Is(tracking.err, io.ErrUnexpectedEOF) {
+				err = fmt.Errorf("%w: %w", ErrTruncatedFlate, err)
+			}
 		}
 		return total, err
 	}
@@ -66,8 +80,16 @@ func (f flate) decodeTo(source io.Reader, destination io.Writer) (total int64, e
 	for {
 		n, e := io.ReadFull(&tracking, current)
 		if e != nil {
-			if n == 0 && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
-				return total, nil
+			if n == 0 {
+				if errors.Is(e, io.EOF) {
+					return total, nil
+				}
+				if errors.Is(e, io.ErrUnexpectedEOF) {
+					if rejectTruncated {
+						return total, fmt.Errorf("%w: %w", ErrTruncatedFlate, e)
+					}
+					return total, nil
+				}
 			}
 			return total, e
 		}

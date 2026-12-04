@@ -79,6 +79,41 @@ func TestFlateDecodeToPropagatesSinkAndChecksumFailures(t *testing.T) {
 	}
 }
 
+func TestFlateDecodeToCanRejectPrematureEnd(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		parms map[string]int
+		row   []byte
+	}{
+		{name: "plain", row: []byte("q\n")},
+		{name: "predictor", parms: map[string]int{"Predictor": 12, "Columns": 2}, row: []byte{2, 'q', '\n'}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var encoded bytes.Buffer
+			w := zlib.NewWriter(&encoded)
+			if _, err := w.Write(tt.row); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			truncated := bytes.Clone(encoded.Bytes())
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := DecodeTo(Flate, tt.parms, 1024, bytes.NewReader(truncated), io.Discard); err != nil || n != 2 {
+				t.Fatalf("compatibility mode changed: decoded %d bytes, err=%v", n, err)
+			}
+			if _, err := DecodeTo(Flate, tt.parms, 1024, bytes.NewReader(truncated), io.Discard, RejectTruncatedFlate); !errors.Is(err, ErrTruncatedFlate) || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("complete mode accepted truncated bytes: %v", err)
+			}
+			if n, err := DecodeTo(Flate, tt.parms, 1024, bytes.NewReader(encoded.Bytes()), io.Discard, RejectTruncatedFlate); err != nil || n != 2 {
+				t.Fatalf("complete mode rejected the finished stream: decoded %d bytes, err=%v", n, err)
+			}
+		})
+	}
+}
+
 type decodeToFailWriter struct{ err error }
 
 func (w decodeToFailWriter) Write([]byte) (int, error) { return 0, w.err }

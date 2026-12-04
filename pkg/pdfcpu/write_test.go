@@ -228,6 +228,78 @@ func TestWriteContextReplacesExistingDestination(t *testing.T) {
 	}
 }
 
+func TestWriteContextKeepsDestinationOnStreamReadFailure(t *testing.T) {
+	ctx, page := inlineTestDocument(t, "q Q")
+	dir := t.TempDir()
+	ctx.Write.DirName, ctx.Write.FileName = dir, "out.pdf"
+	destination := filepath.Join(dir, ctx.Write.FileName)
+	original, _, _ := writeMinimalPDFWithXRef(t, false)
+	if err := os.WriteFile(destination, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	backing := filepath.Join(dir, "encoded")
+	contents := page.ArrayEntry("Contents")
+	reference := contents[0].(types.IndirectRef)
+	stream, _, err := ctx.DereferenceStreamDict(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backing, stream.Raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := types.NewFileStreamSource(backing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.SetRawSource(source); err != nil {
+		t.Fatal(err)
+	}
+	ctx.Table[reference.ObjectNumber.Value()].Object = *stream
+	if err := os.Remove(backing); err != nil {
+		t.Fatal(err)
+	}
+
+	err = WriteContext(t.Context(), ctx)
+	if !errors.Is(err, os.ErrNotExist) || !errors.Is(err, types.ErrEncodedStreamSource) {
+		t.Fatalf("write failed without preserving the source error: %v", err)
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("original destination was lost: read %d bytes, err %v", len(got), err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("staging files left behind: %v, err %v", entries, err)
+	}
+}
+
+func TestWriteContextReturnsDestinationReplaceFailure(t *testing.T) {
+	ctx, err := CreateContextWithXRefTable(nil, types.PaperSize["A4"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	ctx.Write.DirName, ctx.Write.FileName = dir, "out.pdf"
+	destination := filepath.Join(dir, ctx.Write.FileName)
+	if err := os.Mkdir(destination, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destination, "sentinel"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	err = WriteContext(t.Context(), ctx)
+	var renameErr *os.LinkError
+	if !errors.As(err, &renameErr) || renameErr.New != destination {
+		t.Fatalf("expected a replacement failure for %s, got %v", destination, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+		t.Fatalf("unexpected staging directory contents: %v, err %v", entries, err)
+	}
+}
+
 // TestWriteContextRejectsInvalidInput verifies stable write precondition errors.
 func TestWriteContextRejectsInvalidInput(t *testing.T) {
 	tests := []struct {

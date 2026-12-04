@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/pdfcpu/pdfcpu/internal/contextutil"
+	"github.com/pdfcpu/pdfcpu/pkg/filter"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
 )
@@ -117,7 +118,7 @@ func (normalizer *inlineImageNormalizer) formResources(resources types.Dict, nam
 			return err
 		}
 		var decoded bytes.Buffer
-		if _, err := stream.WriteDecodedTo(normalizer.ctx, &decoded, normalizer.doc.Limits.MaxDecodeBytes); err != nil {
+		if _, err := stream.WriteDecodedTo(normalizer.ctx, &decoded, normalizer.doc.Limits.MaxDecodeBytes, filter.RejectTruncatedFlate); err != nil {
 			if contextErr := normalizer.ctx.Err(); contextErr != nil {
 				return contextErr
 			}
@@ -229,6 +230,7 @@ func scanInlineImages(ctx context.Context, doc *model.Context, content []byte, r
 	input := string(content)
 	var result inlineImageContent
 	var operand types.Name
+	var hasName bool
 	var forms types.StringSet
 	for {
 		if err := contextutil.Check(ctx); err != nil {
@@ -244,7 +246,7 @@ func scanInlineImages(ctx context.Context, doc *model.Context, content []byte, r
 			if err != nil {
 				return inlineImageContent{}, errInlineImagePreserved
 			}
-			operand, _ = object.(types.Name)
+			operand, hasName = object.(types.Name)
 			continue
 		}
 		end := 0
@@ -256,7 +258,7 @@ func scanInlineImages(ctx context.Context, doc *model.Context, content []byte, r
 		}
 		token := input[:end]
 		input = input[end:]
-		if token == "Do" && operand != "" {
+		if token == "Do" && hasName {
 			name := operand.Value()
 			if forms == nil {
 				forms = types.StringSet{}
@@ -266,7 +268,7 @@ func scanInlineImages(ctx context.Context, doc *model.Context, content []byte, r
 				result.forms = append(result.forms, name)
 			}
 		}
-		operand = ""
+		hasName = false
 		if token != "BI" {
 			continue
 		}

@@ -287,8 +287,8 @@ func resizeSourceGeometry(source *types.Rectangle, rotation int) (*types.Rectang
 	return &box, normal.Multiply(matrix.CalcRotateAndTranslateTransformMatrix(float64(-rotation), dx, dy))
 }
 
-func resizedPageContent(ctx *model.Context, d types.Dict, pageNr int, normal matrix.Matrix, prefix []byte) ([]byte, error) {
-	bb, err := ctx.PageContent(d, pageNr)
+func resizedPageContent(c context.Context, ctx *model.Context, d types.Dict, pageNr int, normal matrix.Matrix, prefix []byte) ([]byte, error) {
+	bb, err := ctx.ReadPageContent(c, d, pageNr)
 	if err != nil && !errors.Is(err, model.ErrNoContent) {
 		return nil, fmt.Errorf("read page content: %w", err)
 	}
@@ -323,7 +323,7 @@ func resizePage(c context.Context, ctx *model.Context, pageNr int, res *model.Re
 	var trans bytes.Buffer
 	fmt.Fprintf(&trans, "q %.5f %.5f %.5f %.5f %.5f %.5f cm ", m[0][0], m[0][1], m[1][0], m[1][1], m[2][0], m[2][1])
 
-	bb, err := resizedPageContent(ctx, d, pageNr, normal, trans.Bytes())
+	bb, err := resizedPageContent(c, ctx, d, pageNr, normal, trans.Bytes())
 	if err != nil {
 		return err
 	}

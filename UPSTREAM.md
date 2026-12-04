@@ -31,7 +31,12 @@
 
 | Где | Что |
 |---|---|
-| `model/xreftable.go` (`consolidateDecodedResources`) | Relaxed resource pruning retains every page resource when its content cannot be parsed. Strict mode returns the syntax error with the page content context. |
+| `model/xreftable.go` (`consolidatePageContentResources`) | Relaxed resource pruning retains every page resource when the page instructions cannot be parsed or a tolerated Flate failure makes the decoded content incomplete. Strict mode reports the error. Operations that build a new page stream use `ReadPageContent` to reject partial reads. |
+| `model/parseContent.go`, `inline_images.go` | Recognize comments as token boundaries and preserve empty resource names when resolving Form XObjects. |
+| `filter/decode_writer.go` | Page and form analysis require complete Flate output. Other decoders retain compatibility with partial Flate flushes. |
+| `validate/form.go` | Retain XFA packets when an AcroForm has an empty `Fields` array. |
+| `validate/xReftable.go` (`validateLegal`) | Validate and retain Legal content attestations across optimized and structural operations, including older declared PDF versions in relaxed mode. |
+| `write.go` (`writeContext`) | Propagate serialization and staged publication errors and preserve the destination on failed writes. |
 | `validate/nameTree.go`, `model/nameTree.go` | Relaxed validation sorts out-of-order name-tree leaf keys before lookup and writing. It retains the original order of equal keys and derives leaf limits from the sorted keys. |
 | `stamp.go` (`updatePageContentsForWM`, `normalizePageWatermark`) | Водяной знак и штамп добавляются новыми потоками вокруг содержимого страницы; исходные потоки не правятся, потому что бывают общими у нескольких страниц. `/Rotate` и боксы страницы не меняются: знак раскладывается в видимой системе координат и переносится в пространство страницы через `Watermark.PageTransform`. Upstream правит первый поток на месте и снимает поворот — это портит соседние страницы и сдвигает аннотации. |
 | `write.go` (`writeObjects`), `writeObjects.go` (`writeLazyObjectStreamObject`) | В объектные потоки пишутся все допустимые объекты, а не только дерево страниц и `StructTreeRoot`; словарь шифрования остаётся отдельным объектом. Документ с сотнями тысяч мелких словарей (слои OCG) иначе вырастает в 2,5 раза и разбирается в несколько раз дольше. |

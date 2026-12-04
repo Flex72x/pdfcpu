@@ -234,7 +234,7 @@ func copyEncodedStream(reader io.Reader, writer io.Writer, length int64) (int64,
 	return n, nil
 }
 
-func (sd *StreamDict) WriteDecodedTo(c context.Context, destination io.Writer, maxDecodeBytes int64) (_ int64, err error) {
+func (sd *StreamDict) WriteDecodedTo(c context.Context, destination io.Writer, maxDecodeBytes int64, options ...filter.DecodeOption) (_ int64, err error) {
 	if err = contextutil.Check(c); err != nil {
 		return 0, err
 	}
@@ -278,10 +278,10 @@ func (sd *StreamDict) WriteDecodedTo(c context.Context, destination io.Writer, m
 			return 0, fmt.Errorf("stream filter[%d] %q: prepare parameters: %w", index, current.Name, err)
 		}
 		if index == len(filters)-1 {
-			return filter.DecodeTo(current.Name, parms, maxDecodeBytes, contextutil.Reader(c, source), destination)
+			return filter.DecodeTo(current.Name, parms, maxDecodeBytes, contextutil.Reader(c, source), destination, options...)
 		}
 		var intermediate bytes.Buffer
-		if _, err := filter.DecodeTo(current.Name, parms, maxDecodeBytes, contextutil.Reader(c, source), contextutil.Writer(c, &intermediate)); err != nil {
+		if _, err := filter.DecodeTo(current.Name, parms, maxDecodeBytes, contextutil.Reader(c, source), contextutil.Writer(c, &intermediate), options...); err != nil {
 			return 0, fmt.Errorf("stream filter[%d] %q: decode: %w", index, current.Name, err)
 		}
 		source = bytes.NewReader(intermediate.Bytes())

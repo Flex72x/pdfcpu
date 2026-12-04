@@ -339,7 +339,8 @@ func positionToNextContentToken(line *string, prn PageResourceNames) (bool, erro
 }
 
 func nextContentToken(pre string, line *string, prn PageResourceNames) (string, error) {
-	// A token is either a name or some chunk terminated by white space or one of /, (, [
+	// A comment delimiter ends a token even when no whitespace precedes it.
+	const tokenDelimiters = "/[(<%"
 	if noBuf(line) {
 		return "", nil
 	}
@@ -358,9 +359,8 @@ func nextContentToken(pre string, line *string, prn PageResourceNames) (string, 
 	}
 
 	if l[0] == '/' {
-		// Cut off at / [ ( < or white space.
 		l1 := l[1:]
-		i, _ := positionToNextWhitespaceOrChar(l1, "/[(<")
+		i, _ := positionToNextWhitespaceOrChar(l1, tokenDelimiters)
 		if i < 0 {
 			*line = ""
 			return t, errPageContentCorrupt
@@ -381,7 +381,7 @@ func nextContentToken(pre string, line *string, prn PageResourceNames) (string, 
 		return t, nil
 	}
 
-	i, _ := positionToNextWhitespaceOrChar(l, "/[(<")
+	i, _ := positionToNextWhitespaceOrChar(l, tokenDelimiters)
 	if i <= 0 {
 		*line = ""
 		return l, nil

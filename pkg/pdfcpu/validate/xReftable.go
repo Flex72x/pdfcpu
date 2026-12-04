@@ -1027,10 +1027,12 @@ func indirectObjectIncrement(
 	return entry.Incr
 }
 
-// TODO implement
 func validateLegal(xRefTable *model.XRefTable, rootDict types.Dict, required bool, sinceVersion model.Version) error {
-	// => 12.8.5 Legal Content Attestations
-
+	// PDF 1.5 introduced Legal. Relaxed readers also validate it in documents
+	// declaring an older version, so the dictionary can survive a rewrite.
+	if xRefTable.ValidationMode == model.ValidationStrict {
+		sinceVersion = model.V15
+	}
 	rawEntry := rootDict["Legal"]
 	rootObjNr := validationRootObjectNumber(xRefTable)
 	legalObjNr := validationObjectNumber(rootObjNr, rawEntry)
@@ -1040,11 +1042,24 @@ func validateLegal(xRefTable *model.XRefTable, rootDict types.Dict, required boo
 	if err != nil {
 		return fmt.Errorf("%s: %w", dictEntryContext("rootDict", "Legal", rawEntry), err)
 	}
-	if len(d) == 0 {
-		return nil
+	const dictName = "legalAttestationDict"
+	countEntries := [...]string{
+		"JavaScriptActions", "LaunchActions", "URIActions", "MovieActions",
+		"SoundActions", "HideAnnotationActions", "GoToRemote", "GoToRemoteActions",
+		"AlternateImages", "ExternalStreams", "TrueTypeFonts", "ExternalRefXobjects",
+		"ExternalOPIdicts", "NonEmbeddedFonts", "DevDepGS_OP", "DevDepGS_HT",
+		"DevDepGS_TR", "DevDepGS_UCR", "DevDepGS_BG", "DevDepGS_FL", "Annotations",
 	}
-
-	return model.WithValidationErrorObject(errors.New("rootDict.Legal: not supported"), legalObjNr)
+	for _, entry := range countEntries {
+		if _, err := validateIntegerEntry(xRefTable, d, legalObjNr, dictName, entry, OPTIONAL, sinceVersion, func(n int) bool { return n >= 0 }); err != nil {
+			return err
+		}
+	}
+	if _, err := validateBooleanEntry(xRefTable, d, legalObjNr, dictName, "OptionalContent", OPTIONAL, sinceVersion, nil); err != nil {
+		return err
+	}
+	_, err = validateStringEntry(xRefTable, d, legalObjNr, dictName, "Attestation", OPTIONAL, sinceVersion, nil)
+	return err
 }
 
 func validateRequirementDict(xRefTable *model.XRefTable, d types.Dict, ownerObjNr int, sinceVersion model.Version) (err error) {
@@ -1517,7 +1532,7 @@ func rootEntryValidators(c context.Context) []rootEntryValidator {
 		{"PieceInfo", validateRootPieceInfo, OPTIONAL, model.V14},
 		{"OCProperties", validateOCProperties, OPTIONAL, model.V15},
 		{"Perms", validatePermissions, OPTIONAL, model.V15},
-		{"Legal", validateLegal, OPTIONAL, model.V17},
+		{"Legal", validateLegal, OPTIONAL, model.V10},
 		{"Requirements", validateRequirements, OPTIONAL, model.V17},
 		{"Collection", validateCollection, OPTIONAL, model.V17},
 		{"NeedsRendering", validateNeedsRendering, OPTIONAL, model.V17},

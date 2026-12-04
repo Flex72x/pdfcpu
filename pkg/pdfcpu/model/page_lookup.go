@@ -177,7 +177,7 @@ func (lookup *PageLookup) PageDict(c context.Context, page int, consolidate bool
 	if err := xRefTable.checkInheritedPageAttrs(entry.dict, &attrs, consolidate); err != nil {
 		return nil, nil, nil, err
 	}
-	if err := xRefTable.consolidateResourcesWithContent(entry.dict, attrs.Resources, page, consolidate); err != nil {
+	if err := xRefTable.consolidateResourcesWithContent(c, entry.dict, attrs.Resources, page, consolidate); err != nil {
 		return nil, nil, nil, err
 	}
 	return entry.dict, &entry.ref, &attrs, nil

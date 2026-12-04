@@ -153,7 +153,7 @@ func cutPageContent(c context.Context, ctx *model.Context, d types.Dict, pageNr 
 	if err := contextutil.Check(c); err != nil {
 		return nil, err
 	}
-	bb, err := ctx.PageContent(d, pageNr)
+	bb, err := ctx.ReadPageContent(c, d, pageNr)
 	if err != nil {
 		if errors.Is(err, model.ErrNoContent) {
 			return nil, nil

@@ -135,6 +135,22 @@ func TestParseContentEmptyName(t *testing.T) {
 	}
 }
 
+// Comments can separate tokens without any preceding whitespace.
+func TestParseContentAdjacentCommentsKeepResources(t *testing.T) {
+	content := "/Image% source\nDo /Span /Props BDC% properties\r\nEMC BT /Font 12 Tf% font\nET"
+	want := NewPageResourceNames()
+	want["XObject"]["Image"] = true
+	want["Properties"]["Props"] = true
+	want["Font"]["Font"] = true
+	got, err := parseContent(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resources = %v, want %v", got, want)
+	}
+}
+
 // TestParseContentStringsInDictionary verifies that delimiters inside strings of a
 // marked-content property dictionary do not affect the dictionary nesting.
 func TestParseContentStringsInDictionary(t *testing.T) {

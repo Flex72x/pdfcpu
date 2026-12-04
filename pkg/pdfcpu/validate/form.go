@@ -966,8 +966,8 @@ func validateFormContext(c context.Context, xRefTable *model.XRefTable, rootDict
 	if err != nil {
 		return err
 	}
-	if len(arr) == 0 {
-		// Fix empty AcroForm dict.
+	// XFA may carry the entire interactive form when Fields is empty.
+	if arr == nil || len(arr) == 0 && !d.HasEntry("XFA") {
 		rootDict.Delete("AcroForm")
 		return nil
 	}

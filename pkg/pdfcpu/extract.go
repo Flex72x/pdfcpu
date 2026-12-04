@@ -931,7 +931,7 @@ func ExtractPageContent(c context.Context, ctx *model.Context, pageNr int) (io.R
 	if err != nil {
 		return nil, fmt.Errorf("page %d: page dict: %w", pageNr, err)
 	}
-	bb, err := ctx.PageContent(d, pageNr)
+	bb, err := ctx.ReadPageContent(c, d, pageNr)
 	if err != nil && err != model.ErrNoContent {
 		return nil, fmt.Errorf("page %d: page content: %w", pageNr, err)
 	}

@@ -931,7 +931,7 @@ func createPDFRes(c context.Context, ctx, otherCtx *model.Context, pageNrSrc, pa
 	}
 
 	// Retrieve content stream bytes of page dict.
-	pdfRes.Content, err = otherXRefTable.PageContent(d, pageNrSrc)
+	pdfRes.Content, err = otherXRefTable.ReadPageContent(c, d, pageNrSrc)
 	if err != nil && err != model.ErrNoContent {
 		return fmt.Errorf("source page contents: %w", err)
 	}

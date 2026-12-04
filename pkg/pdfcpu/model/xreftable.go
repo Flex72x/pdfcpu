@@ -2161,7 +2161,7 @@ func (xRefTable *XRefTable) decodeContentStream(c context.Context, sd *types.Str
 		err = sd.DecodeWithLimit(limit)
 	} else if sd.Content == nil {
 		var decoded bytes.Buffer
-		_, err = sd.WriteDecodedTo(c, &decoded, limit)
+		_, err = sd.WriteDecodedTo(c, &decoded, limit, filter.RejectTruncatedFlate)
 		if err == nil {
 			sd.Content = decoded.Bytes()
 		}
@@ -2172,25 +2172,36 @@ func (xRefTable *XRefTable) decodeContentStream(c context.Context, sd *types.Str
 	return nil
 }
 
-// PageContent returns the content in PDF syntax for page dict d.
+// PageContent returns the page content, skipping corrupt Flate streams in relaxed mode.
+// Readers that require the complete page should use ReadPageContent.
 func (xRefTable *XRefTable) PageContent(d types.Dict, pageNr int) ([]byte, error) {
-	return xRefTable.pageContent(nil, d, pageNr, nil)
+	var data PageContentData
+	return xRefTable.pageContent(nil, d, pageNr, &data)
+}
+
+// ReadPageContent reads the complete page content or reports a decoding error.
+func (xRefTable *XRefTable) ReadPageContent(c context.Context, d types.Dict, pageNr int) ([]byte, error) {
+	if err := contextutil.Check(c); err != nil {
+		return nil, err
+	}
+	return xRefTable.pageContent(c, d, pageNr, nil)
 }
 
 func (xRefTable *XRefTable) pageContent(c context.Context, d types.Dict, pageNr int, data *PageContentData) ([]byte, error) {
 	decode := func(stream *types.StreamDict, reference types.IndirectRef, referenced bool) error {
 		err := xRefTable.decodeContentStream(c, stream, pageNr)
 		if err != nil {
-			if xRefTable.ValidationMode == ValidationStrict || errors.Is(err, types.ErrEncodedStreamSource) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (!filter.IsCorruptFlateInput(err) && !errors.Is(err, zlib.ErrChecksum)) {
+			allowCorruptFlate := data != nil && xRefTable.ValidationMode == ValidationRelaxed &&
+				!errors.Is(err, types.ErrEncodedStreamSource) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
+				(filter.IsCorruptFlateInput(err) || errors.Is(err, zlib.ErrChecksum) || errors.Is(err, filter.ErrTruncatedFlate))
+			if !allowCorruptFlate {
 				return err
 			}
-			if data != nil {
-				data.DecodeError = errors.Join(data.DecodeError, err)
-			}
+			data.DecodeError = errors.Join(data.DecodeError, err)
 			ShowSkipped(fmt.Sprintf("page %d: corrupt content stream (flate)", pageNr))
 			return nil
 		}
-		if data != nil && referenced && len(stream.Content) == 0 {
+		if data != nil && data.EmptyStreams != nil && referenced && len(stream.Content) == 0 {
 			data.EmptyStreams[reference.ObjectNumber.Value()] = true
 		}
 		return nil
@@ -2427,41 +2438,41 @@ func (e *contentParseError) Unwrap() error {
 	return e.err
 }
 
-func (xRefTable *XRefTable) consolidateResourcesWithContent(pageDict, resDict types.Dict, pageNr int, consolidateRes bool) error {
+func (xRefTable *XRefTable) consolidateResourcesWithContent(c context.Context, pageDict, resDict types.Dict, pageNr int, consolidateRes bool) error {
 	if !consolidateRes {
 		return nil
 	}
 
-	contentContext := xRefTable.pageContentContext(pageDict)
-	bb, err := xRefTable.PageContent(pageDict, pageNr)
-	if err != nil {
-		if err == ErrNoContent {
-			return nil
-		}
-		return fmt.Errorf("%s: %w", contentContext, err)
+	data := PageContentData{PageNumber: pageNr, Dict: pageDict, Resources: resDict}
+	content, err := xRefTable.pageContent(c, pageDict, pageNr, &data)
+	if err != nil && !errors.Is(err, ErrNoContent) {
+		return fmt.Errorf("%s: %w", xRefTable.pageContentContext(pageDict), err)
 	}
-
-	return xRefTable.consolidateDecodedResources(pageDict, resDict, pageNr, bb)
+	data.Content = content
+	return xRefTable.consolidatePageContentResources(&data)
 }
 
-func (xRefTable *XRefTable) consolidateDecodedResources(pageDict, resDict types.Dict, pageNr int, bb []byte) error {
+func (xRefTable *XRefTable) consolidatePageContentResources(data *PageContentData) error {
+	if data.DecodeError != nil || len(data.Content) == 0 {
+		return nil
+	}
 	// Calculate resources required by the content stream of this page.
-	prn, err := parseContent(string(bb))
+	prn, err := parseContent(string(data.Content))
 	if err != nil {
 		parseErr := &contentParseError{err}
 		if xRefTable.ValidationMode == ValidationRelaxed {
 			// A partial resource list cannot justify removing any resources.
-			ShowSkipped(fmt.Sprintf("page %d: resource pruning: %v", pageNr, parseErr))
+			ShowSkipped(fmt.Sprintf("page %d: resource pruning: %v", data.PageNumber, parseErr))
 			return nil
 		}
-		return fmt.Errorf("%s: %w", xRefTable.pageContentContext(pageDict), parseErr)
+		return fmt.Errorf("%s: %w", xRefTable.pageContentContext(data.Dict), parseErr)
 	}
 
 	// Compare required resources (prn) with available resources (pAttrs.resources).
 	// Remove any resource that's not required.
 	// Return an error for any required resource missing.
 	// TODO Calculate and accumulate resources required by content streams of any present form or type 3 fonts.
-	if err := xRefTable.consolidateResourceDict(resDict, prn, pageNr); err != nil {
+	if err := xRefTable.consolidateResourceDict(data.Resources, prn, data.PageNumber); err != nil {
 		return fmt.Errorf("resource dict: %w", err)
 	}
 	return nil
@@ -2650,7 +2661,7 @@ func (xRefTable *XRefTable) consolidatePageResourcesForNode(
 
 // ConsolidatePageResources consolidates inherited resource dictionaries in one page-tree pass.
 func (xRefTable *XRefTable) ConsolidatePageResources() error {
-	return xRefTable.transformPageContents(nil, nil, true)
+	return xRefTable.TransformPageContents(context.Background(), nil, true)
 }
 
 type PageContentData struct {
@@ -2680,20 +2691,19 @@ func (xRefTable *XRefTable) processPageContent(c context.Context, page, resource
 	if err != nil && !errors.Is(err, ErrNoContent) {
 		return fmt.Errorf("%s: %w", xRefTable.pageContentContext(page), err)
 	}
+	data.Content = content
 	if transform != nil {
-		data.Content = content
 		if err := transform(&data); err != nil {
 			return err
 		}
-		content, resources = data.Content, data.Resources
 	}
-	if consolidate && data.DecodeError == nil && len(content) > 0 {
-		if err := xRefTable.consolidateDecodedResources(page, resources, pageNr, content); err != nil {
+	if consolidate {
+		if err := xRefTable.consolidatePageContentResources(&data); err != nil {
 			return err
 		}
 	}
-	if resources != nil && (consolidate || transform != nil) {
-		page["Resources"] = resources
+	if data.Resources != nil && (consolidate || transform != nil) {
+		page["Resources"] = data.Resources
 	}
 	return nil
 }

@@ -134,7 +134,7 @@ func zoomPage(c context.Context, ctx *model.Context, pageNr int, zoom *model.Zoo
 	var trans bytes.Buffer
 	fmt.Fprintf(&trans, "q %.5f %.5f %.5f %.5f %.5f %.5f cm ", m[0][0], m[0][1], m[1][0], m[1][1], m[2][0], m[2][1])
 
-	bb, err := ctx.PageContent(d, pageNr)
+	bb, err := ctx.ReadPageContent(c, d, pageNr)
 	if errors.Is(err, model.ErrNoContent) {
 		if zoom.BgColor == nil && !zoom.Border {
 			return nil

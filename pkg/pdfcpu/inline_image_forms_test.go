@@ -64,21 +64,26 @@ func TestExternalizeInlineImagesOnlyInvokedForms(t *testing.T) {
 	}
 }
 
-func TestExternalizeInlineImagesEscapedFormNames(t *testing.T) {
-	doc, page := inlineTestDocument(t, "/Used#20Form Do /Used#20Form Do")
-	source := &inlineFormSource{data: []byte("BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q")}
-	form := types.StreamDict{Dict: types.Dict{"Type": types.Name("XObject"), "Subtype": types.Name("Form"), "Resources": types.NewDict()}}
-	if err := form.SetRawSource(source); err != nil {
-		t.Fatal(err)
-	}
-	reference, err := doc.IndRefForNewObject(form)
-	if err != nil {
-		t.Fatal(err)
-	}
-	page["Resources"] = types.Dict{"XObject": types.Dict{"Used#20Form": *reference}}
-	count, err := ExternalizeInlineImages(t.Context(), doc)
-	if err != nil || count != 1 || source.reads != 1 {
-		t.Fatalf("count=%d, reads=%d, err=%v", count, source.reads, err)
+func TestExternalizeInlineImagesFormNames(t *testing.T) {
+	for _, name := range []string{"Used#20Form", ""} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			invocation := "/" + name + " Do"
+			doc, page := inlineTestDocument(t, invocation+" "+invocation)
+			source := &inlineFormSource{data: []byte("BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q")}
+			form := types.StreamDict{Dict: types.Dict{"Type": types.Name("XObject"), "Subtype": types.Name("Form"), "Resources": types.NewDict()}}
+			if err := form.SetRawSource(source); err != nil {
+				t.Fatal(err)
+			}
+			reference, err := doc.IndRefForNewObject(form)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page["Resources"] = types.Dict{"XObject": types.Dict{name: *reference}}
+			count, err := ExternalizeInlineImages(t.Context(), doc)
+			if err != nil || count != 1 || source.reads != 1 {
+				t.Fatalf("count=%d, reads=%d, err=%v", count, source.reads, err)
+			}
+		})
 	}
 }
 
@@ -108,6 +113,29 @@ func TestExternalizeInlineImagesFormDecodeBackingParity(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestExternalizeInlineImagesPreservesTruncatedForm(t *testing.T) {
+	doc, page := inlineTestDocument(t, "/Form Do")
+	encoded := sourceTestFlate(t, []byte("q BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q"))
+	truncated := encoded[:len(encoded)-2]
+	form := types.StreamDict{
+		Dict: types.Dict{
+			"Type": types.Name("XObject"), "Subtype": types.Name("Form"), "Resources": types.NewDict(),
+		},
+		Raw: truncated, FilterPipeline: []types.PDFFilter{{Name: filter.Flate}},
+	}
+	reference, err := doc.IndRefForNewObject(form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page["Resources"] = types.Dict{"XObject": types.Dict{"Form": *reference}}
+	if count, err := ExternalizeInlineImages(t.Context(), doc); err != nil || count != 0 {
+		t.Fatalf("truncated form was processed: count=%d, err=%v", count, err)
+	}
+	if actual := doc.Table[reference.ObjectNumber.Value()].Object; !reflect.DeepEqual(actual, form) {
+		t.Fatal("truncated form stream was rewritten")
 	}
 }
 
