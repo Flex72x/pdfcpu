@@ -57,6 +57,18 @@ func TestDCTDecodeLengthUsesConfiguredLimit(t *testing.T) {
 	}
 }
 
+// TestFlateDecodeLimitSurvivesToleratedUnexpectedEOF keeps truncation tolerance from masking a limit failure.
+func TestFlateDecodeLimitSurvivesToleratedUnexpectedEOF(t *testing.T) {
+	f, err := NewFilter(Flate, nil, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Decode(flatePartialFlushTestData(t, []byte("hello")))
+	if !errors.Is(err, ErrDecodeLimitExceeded) {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func encodedFilterData(t *testing.T, name string, parms map[string]int, data string) []byte {
 	t.Helper()
 	f, err := NewFilter(name, parms)

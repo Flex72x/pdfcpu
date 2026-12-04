@@ -173,13 +173,22 @@ Reviewed 91 commits: 50 accepted fully or partially, 41 omitted/deferred. Partia
 | `b38e46cc` validate AESV3 crypt-filter lengths with relaxed compatibility | Omit | Reject/defer: additional validation is not needed for processing and is not proven to preserve previously accepted inputs, including relaxed-mode inputs. |
 | `b41a41d5` bump version | Omit | Reject: keep the fork's own version; upstream CI latest-toolchain setting is not a runtime repair. |
 
-## Selected backports from v0.16.4
+## Upstream b41a41d5..a21a372d (28 October 2026)
 
 | Source | Decision | Reason / adaptation |
 |---|---|---|
+| `c1db2d55` | Adapt | Apply the configured decode limit to cross-reference streams. Enforce the existing Flate output cap before reconstructing another row and keep that limit error when malformed data also ends prematurely. Do not cap the combined size of individually valid page streams, charge DCT serialization overhead to the pixel budget, or suppress xref repair after a decode-limit error. |
+| `8befe54d` | Defer | Making local image access opt-in changes the existing Create and form-fill API contract for previously accepted paths. |
+| `35ea259e` | Adapt | Update runewidth, crypto, image and text dependencies without adding the previously deferred password-normalization dependency or changing the fork's version string. |
+| `6f2876e0`, `41c83180` | Omit | Upstream contribution, reporting and pull-request policy applies to the upstream repository. |
+| `358a9a9f` | Omit | Keep the fork's existing regression tests and their names. |
 | `7653f158` | Accept | Reuse successful shared-graph validation without tightening existing validation or depth limits. |
 | `0bb00190` | Accept | Traverse object graphs iteratively in optimization, annotation removal and page migration. Existing tiling-pattern and inline-image handling remains in the fork. |
-| `d6abb27e` | Adapt | Bound comparison work. On cutoff keep both objects rather than rejecting the file; compare file-backed and in-memory streams through the same `EqualRaw` path. |
-| `70f1a860` | Accept | Fail on an already-invalid bookmark span before enumerating pages. |
+| `ebac361a` | Adapt | Bound form-fill page numbering to the existing document before allocating. Create rejects nonpositive page numbers and continues to support templates that add over 1,000 pages. |
 | `82c88cec` | Adapt | Bound the initial stream allocation by the bytes remaining in the input and preserve EOF recovery. Do not impose new cumulative allowances or reject shared object-stream slots. The complete upstream fix is not present. |
-| `c1db2d55`, `8befe54d`, `a9725db6`, `5367e878`, `ebac361a` | Defer | Do not tighten stream decoding, local image paths or poster, create and form input limits without establishing which previously processed inputs would be lost. |
+| `70f1a860` | Accept | Fail on an already-invalid bookmark span before enumerating pages. |
+| `5367e878` | Adapt | Compute table column offsets once. Retain the current template validation and acceptance of large table collections. |
+| `d6abb27e` | Adapt | Bound comparison work. On cutoff keep both objects rather than rejecting the file; compare file-backed and in-memory streams through the same `EqualRaw` path. |
+| `a9725db6` | Adapt | Share resources and source content between tiles. Calculate poster cuts before replacing the prepared page's content and reject nonpositive, nonfinite or nonadvancing geometry. Grids over 1,000 tiles remain supported. |
+| `0f5ac76d` | Omit | Keep the fork's version string. |
+| `a21a372d` | Adapt | A missing V4 file key length defaults to 128 bits or follows the active RC4 filter's declared length. If the password is rejected, retry earlier implicit 40-bit RC4 files once using the same password and permissions checks. Explicit file key lengths and AES never use that retry. |

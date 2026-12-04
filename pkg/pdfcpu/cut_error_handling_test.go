@@ -17,6 +17,9 @@ limitations under the License.
 package pdfcpu
 
 import (
+	"bufio"
+	"bytes"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -105,6 +108,81 @@ func TestCutMarginValidationUsesResolvedTileDimensions(t *testing.T) {
 	for _, want := range []string{"page 1", "row 1", "column 2", "tile dimensions"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("expected %q context, got %q", want, err.Error())
+		}
+	}
+}
+
+func TestCutMarginTilesShareContentAfterWrite(t *testing.T) {
+	source, page := cutBlankPageContext(t)
+	content := []byte("2 3 4 5 re f")
+	ref, err := source.StreamDictIndRef(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page["Contents"] = *ref
+	dest, err := CutPage(t.Context(), source, 1, &model.Cut{
+		Hor: []float64{0, .5}, Vert: []float64{0}, Margin: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var result bytes.Buffer
+	dest.Write.Writer = bufio.NewWriter(&result)
+	if err := WriteContext(t.Context(), dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Write.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Read(t.Context(), bytes.NewReader(result.Bytes()), model.NewStatelessConfiguration())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.EnsurePageCount(); err != nil {
+		t.Fatal(err)
+	}
+	var sharedStream, sharedResources *types.IndirectRef
+	for _, page := range []int{2, 3} {
+		dict, _, _, err := reopened.PageDict(t.Context(), page, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streams := dict.ArrayEntry("Contents")
+		if len(streams) != 3 {
+			t.Fatalf("tile %d does not wrap its shared stream: %v", page, streams)
+		}
+		middle, ok := streams[1].(types.IndirectRef)
+		resources := dict.IndirectRefEntry("Resources")
+		if !ok || resources == nil {
+			t.Fatalf("tile %d lacks indirect content or resources", page)
+		}
+		if sharedStream != nil && (middle != *sharedStream || *resources != *sharedResources) {
+			t.Fatalf("tile %d copied the shared stream or resources", page)
+		}
+		sharedStream, sharedResources = &middle, resources
+		got, err := reopened.ReadPageContent(t.Context(), dict, page)
+		if err != nil || !bytes.Contains(got, content) {
+			t.Fatalf("tile %d lost drawing instructions: %q, %v", page, got, err)
+		}
+	}
+}
+
+func TestPosterPreservesGridsAboveOneThousandTiles(t *testing.T) {
+	hor, vert, err := createPosterCuts(t.Context(),
+		types.RectForWidthAndHeight(0, 0, 400, 260), &types.Dim{Width: 10, Height: 10})
+	if err != nil || len(hor) != 26 || len(vert) != 40 {
+		t.Fatalf("valid 26×40 poster grid changed: got %d×%d, %v", len(hor), len(vert), err)
+	}
+}
+
+func TestPosterRejectsNonfiniteCutCoordinates(t *testing.T) {
+	for _, dims := range [][2]float64{
+		{math.MaxFloat64, math.MaxFloat64 * .7},
+		{math.SmallestNonzeroFloat64, 1},
+	} {
+		if _, err := posterCutPoints(t.Context(), dims[0], dims[1]); err == nil {
+			t.Fatalf("poster accepted cut coordinates outside the finite range for %v", dims)
 		}
 	}
 }

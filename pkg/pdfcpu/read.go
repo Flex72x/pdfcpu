@@ -923,8 +923,8 @@ func xRefStreamDict(c context.Context, ctx *model.Context, o types.Object, objNr
 		return nil, err
 	}
 
-	// Decode xrefstream content
-	if err = saveDecodedStreamContent(nil, &sd, 0, 0, true); err != nil {
+	// Cross-reference streams are never encrypted. Apply the caller's decoded-stream limit.
+	if err = sd.DecodeWithLimit(decodeLimit(ctx)); err != nil && !errors.Is(err, filter.ErrUnsupportedFilter) {
 		return nil, fmt.Errorf("xRefStreamDict: cannot decode stream for obj#:%d: %w", objNr, err)
 	}
 
@@ -4213,12 +4213,28 @@ func setupEncryptionKey(ctx *model.Context, d types.Dict) (err error) {
 		}
 	}
 
-	var ok bool
+	err = authenticateEncryptionKey(ctx)
+	// Older readers assumed 40 bits for RC4 V=4 with no file key length.
+	// Retry that derivation only after credential verification fails.
+	if ctx.E.V == 4 && (ctx.E.R == 3 || ctx.E.R == 4) && ctx.E.L != 40 &&
+		!ctx.AES4Streams && !ctx.AES4Strings && !ctx.AES4EmbeddedStreams && !d.HasEntry("Length") &&
+		(errors.Is(err, ErrWrongPassword) || errors.Is(err, ErrOwnerPasswordRequired)) {
+		length := ctx.E.L
+		ctx.E.L = 40
+		fallbackErr := authenticateEncryptionKey(ctx)
+		if fallbackErr == nil || (!errors.Is(fallbackErr, ErrWrongPassword) && !errors.Is(fallbackErr, ErrOwnerPasswordRequired)) {
+			return fallbackErr
+		}
+		ctx.E.L = length
+		ctx.EncKey = nil
+	}
+	return err
+}
 
-	//fmt.Printf("opw: <%s> upw: <%s> \n", ctx.OwnerPW, ctx.UserPW)
-
+func authenticateEncryptionKey(ctx *model.Context) error {
 	// Validate the owner password aka. permissions/master password.
-	if ok, err = validateOwnerPassword(ctx); err != nil {
+	ok, err := validateOwnerPassword(ctx)
+	if err != nil {
 		return fmt.Errorf("validate owner password: %w", err)
 	}
 

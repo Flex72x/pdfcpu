@@ -720,11 +720,19 @@ func (t *Table) renderGrid(p *model.Page, colWidths []float64, bWidth float64, b
 	}
 }
 
-func (t *Table) cellLowerLeft(r *types.Rectangle, colWidths []float64, bWidth float64, row, col int) (float64, float64) {
+// columnOffsets returns the x offset of each column from the table's left edge.
+func columnOffsets(colWidths []float64) []float64 {
+	offsets := make([]float64, len(colWidths))
 	var x float64
-	for i := range col {
-		x += colWidths[i]
+	for i, w := range colWidths {
+		offsets[i] = x
+		x += w
 	}
+	return offsets
+}
+
+func (t *Table) cellLowerLeft(r *types.Rectangle, colOffsets []float64, bWidth float64, row, col int) (float64, float64) {
+	x := colOffsets[col]
 	y := r.UR.Y - bWidth/2 - float64(row*t.LineHeight)
 	if t.Header != nil {
 		y -= float64(t.Header.LineHeight)
@@ -732,12 +740,12 @@ func (t *Table) cellLowerLeft(r *types.Rectangle, colWidths []float64, bWidth fl
 	return r.LL.X + bWidth/2 + x, y
 }
 
-func (t *Table) valueCellLowerLeft(r *types.Rectangle, colWidths []float64, bWidth float64, row, col int) (float64, float64) {
-	return t.cellLowerLeft(r, colWidths, bWidth, row+1, col)
+func (t *Table) valueCellLowerLeft(r *types.Rectangle, colOffsets []float64, bWidth float64, row, col int) (float64, float64) {
+	return t.cellLowerLeft(r, colOffsets, bWidth, row+1, col)
 }
 
-func (t *Table) headerCellLowerLeft(r *types.Rectangle, colWidths []float64, bWidth float64, col int) (float64, float64) {
-	return t.cellLowerLeft(r, colWidths, bWidth, 0, col)
+func (t *Table) headerCellLowerLeft(r *types.Rectangle, colOffsets []float64, bWidth float64, col int) (float64, float64) {
+	return t.cellLowerLeft(r, colOffsets, bWidth, 0, col)
 }
 
 func (t *Table) prepareTextDescriptor() (model.TextDescriptor, error) {
@@ -966,12 +974,14 @@ func (t *Table) render(p *model.Page, pageNr int, fonts model.FontMap) error {
 		return err
 	}
 
+	colOffsets := columnOffsets(colWidths)
+
 	valueLL := func(row, col int) (float64, float64) {
-		return t.valueCellLowerLeft(r, colWidths, bWidth, row, col)
+		return t.valueCellLowerLeft(r, colOffsets, bWidth, row, col)
 	}
 
 	headerLL := func(col int) (float64, float64) {
-		return t.headerCellLowerLeft(r, colWidths, bWidth, col)
+		return t.headerCellLowerLeft(r, colOffsets, bWidth, col)
 	}
 
 	if len(t.Values) > 0 {

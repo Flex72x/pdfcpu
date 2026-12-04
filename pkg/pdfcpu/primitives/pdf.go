@@ -431,7 +431,7 @@ func (pdf *PDF) validatePages() ([]int, error) {
 	pageNrs := []int{}
 	for pageNr, p := range pdf.Pages {
 		nr, err := strconv.Atoi(pageNr)
-		if err != nil {
+		if err != nil || nr < 1 {
 			return nil, fmt.Errorf("invalid page number: %s", pageNr)
 		}
 		pageNrs = append(pageNrs, nr)
