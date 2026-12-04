@@ -2445,11 +2445,16 @@ func (xRefTable *XRefTable) consolidateResourcesWithContent(pageDict, resDict ty
 }
 
 func (xRefTable *XRefTable) consolidateDecodedResources(pageDict, resDict types.Dict, pageNr int, bb []byte) error {
-	contentContext := xRefTable.pageContentContext(pageDict)
 	// Calculate resources required by the content stream of this page.
 	prn, err := parseContent(string(bb))
 	if err != nil {
-		return fmt.Errorf("%s: %w", contentContext, &contentParseError{err})
+		parseErr := &contentParseError{err}
+		if xRefTable.ValidationMode == ValidationRelaxed {
+			// A partial resource list cannot justify removing any resources.
+			ShowSkipped(fmt.Sprintf("page %d: resource pruning: %v", pageNr, parseErr))
+			return nil
+		}
+		return fmt.Errorf("%s: %w", xRefTable.pageContentContext(pageDict), parseErr)
 	}
 
 	// Compare required resources (prn) with available resources (pAttrs.resources).

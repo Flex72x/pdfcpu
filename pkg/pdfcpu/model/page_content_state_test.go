@@ -50,6 +50,37 @@ func TestPageContentStatePreservesFailedStreams(t *testing.T) {
 	}
 }
 
+func TestPageResourcePruningWithMalformedContent(t *testing.T) {
+	testCases := []struct {
+		name    string
+		mode    int
+		content string
+		wantErr error
+		wantAll bool
+	}{
+		{"relaxed", ValidationRelaxed, "BT /F1 10 Tf (unfinished", nil, true},
+		{"strict", ValidationStrict, "BT /F1 10 Tf (unfinished", errStringLiteralCorrupt, true},
+		{"readable", ValidationRelaxed, "BT /F1 10 Tf (readable) Tj ET", nil, false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := types.StreamDict{Content: []byte(tc.content)}
+			table, page := pageContentLimitFixture(stream, "array")
+			table.ValidationMode = tc.mode
+			fonts := types.Dict{"F1": types.Dict{}, "F2": types.Dict{}}
+			resources := types.Dict{"Font": fonts}
+			err := table.processPageContent(t.Context(), page, resources, 1, nil, true)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v, want %v", err, tc.wantErr)
+			}
+			_, secondFontPresent := fonts["F2"]
+			if fonts["F1"] == nil || secondFontPresent != tc.wantAll {
+				t.Fatalf("unexpected resource pruning: %v", fonts)
+			}
+		})
+	}
+}
+
 func TestPageContentStateDoesNotSuppressSourceFailure(t *testing.T) {
 	cause := errors.New("backing close failed")
 	source := pageContentCloseFailure{data: corruptZlibContent(t, []byte("q Q")), cause: cause}
