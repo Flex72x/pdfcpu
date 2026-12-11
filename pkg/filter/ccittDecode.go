@@ -42,6 +42,9 @@ func (f ccittDecode) Decode(r io.Reader) (io.Reader, error) {
 
 // DecodeLength implements decoding for a CCITTFaxDecode filter with a maximum output length.
 func (f ccittDecode) DecodeLength(r io.Reader, maxLen int64) (io.Reader, error) {
+	if err := f.checkDecodeLength(maxLen); err != nil {
+		return nil, err
+	}
 	if log.TraceEnabled() {
 		log.Trace.Println("DecodeCCITT begin")
 	}
@@ -64,6 +67,9 @@ func (f ccittDecode) DecodeLength(r io.Reader, maxLen int64) (io.Reader, error) 
 	}
 	if cols <= 0 {
 		return nil, fmt.Errorf("CCITT decode: \"Columns\" must be > 0, got %d", cols)
+	}
+	if limit := f.decodeLimit(maxLen); limit >= 0 && (int64(cols)+7)/8 > limit {
+		return nil, ErrDecodeLimitExceeded
 	}
 
 	rows, ok := f.parms["Rows"]

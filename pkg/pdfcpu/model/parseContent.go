@@ -378,6 +378,9 @@ func nextContentToken(pre string, line *string, prn PageResourceNames) (string, 
 			return t, err
 		}
 		*line = l1
+		if t == "" {
+			return "/", nil
+		}
 		return t, nil
 	}
 

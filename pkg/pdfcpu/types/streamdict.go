@@ -147,7 +147,7 @@ func (l LazyObjectStreamObject) Clone() Object {
 func (l LazyObjectStreamObject) PDFString() string {
 	data, err := l.GetData()
 	if err != nil {
-		panic(err)
+		return ""
 	}
 
 	return string(data)
@@ -155,7 +155,7 @@ func (l LazyObjectStreamObject) PDFString() string {
 
 // String returns the string value of l.
 func (l LazyObjectStreamObject) String() string {
-	return l.PDFString()
+	return fmt.Sprintf("LazyObjectStreamObject[%d:%d]", l.startOffset, l.endOffset)
 }
 
 // GetData returns the stream data.

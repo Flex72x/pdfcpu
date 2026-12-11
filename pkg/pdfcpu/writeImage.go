@@ -267,7 +267,7 @@ func streamBytes(xRefTable *model.XRefTable, sd *types.StreamDict, context strin
 
 	switch f {
 
-	case filter.DCT, filter.Flate, filter.CCITTFax, filter.ASCII85, filter.RunLength, filter.JPX, filter.JBIG2:
+	case filter.DCT, filter.Flate, filter.CCITTFax, filter.ASCII85, filter.ASCIIHex, filter.LZW, filter.RunLength, filter.JPX, filter.JBIG2:
 		// If color space is CMYK then write .tif else write .png
 		if err := sd.DecodeWithLimit(imageDecodeLimit(xRefTable)); err != nil {
 			return nil, fmt.Errorf("%s decode: %w", context, err)
@@ -299,6 +299,9 @@ func softMask(xRefTable *model.XRefTable, d *types.StreamDict, w, h, objNr int) 
 	sd, _, err := xRefTable.DereferenceStreamDict(o)
 	if err != nil {
 		return nil, err
+	}
+	if sd == nil {
+		return nil, nil
 	}
 
 	sm, err := streamBytes(xRefTable, sd, fmt.Sprintf("image obj#%d soft mask", objNr))

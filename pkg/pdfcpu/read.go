@@ -1174,11 +1174,19 @@ func parseTrailerID(xRefTable *model.XRefTable, d types.Dict) error {
 			if xRefTable.ValidationMode == model.ValidationStrict {
 				return errInvalidTrailerID
 			}
-			if len(arr) != 1 {
+			switch {
+			case len(arr) == 1:
+				arr = append(arr, arr[0])
+				model.ShowRepaired("trailer ID")
+			case len(arr) == 0 && xRefTable.Encrypt == nil:
+				model.ShowRepaired("trailer ID")
+				return nil
+			case len(arr) > 2 && xRefTable.Encrypt == nil:
+				arr = arr[:2]
+				model.ShowRepaired("trailer ID")
+			default:
 				return errInvalidTrailerID
 			}
-			arr = append(arr, arr[0])
-			model.ShowRepaired("trailer ID")
 		}
 		xRefTable.ID = arr
 		if log.ReadEnabled() {

@@ -36,7 +36,11 @@ func writtenNumber(ctx *model.Context, source int) int {
 		return n
 	}
 	entry, _ := ctx.FindTableEntryLight(source)
-	n := appendWrittenEntry(w, *entry.Generation)
+	gen := 0
+	if entry != nil && entry.Generation != nil {
+		gen = *entry.Generation
+	}
+	n := appendWrittenEntry(w, gen)
 	w.Full.Numbers[source] = n
 	return n
 }

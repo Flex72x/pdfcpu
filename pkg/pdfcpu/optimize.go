@@ -329,7 +329,14 @@ func handleDuplicateFontObject(c context.Context, ctx *model.Context, fontDict t
 	return nil, nil
 }
 
+func ensurePageSlot(slots *[]types.IntSet, pageNr int) {
+	for len(*slots) <= pageNr {
+		*slots = append(*slots, nil)
+	}
+}
+
 func pageImages(ctx *model.Context, pageNr int) types.IntSet {
+	ensurePageSlot(&ctx.Optimize.PageImages, pageNr)
 	pageImages := ctx.Optimize.PageImages[pageNr]
 	if pageImages == nil {
 		pageImages = types.IntSet{}
@@ -340,6 +347,7 @@ func pageImages(ctx *model.Context, pageNr int) types.IntSet {
 }
 
 func pageFonts(ctx *model.Context, pageNr int) types.IntSet {
+	ensurePageSlot(&ctx.Optimize.PageFonts, pageNr)
 	pageFonts := ctx.Optimize.PageFonts[pageNr]
 	if pageFonts == nil {
 		pageFonts = types.IntSet{}
@@ -967,7 +975,7 @@ func processFontResources(c context.Context, ctx *model.Context, obj types.Objec
 	}
 
 	if d == nil {
-		return fmt.Errorf("font resource dict is null for page %d pageObj %d", pageNr, pageObjNumber)
+		return nil
 	}
 
 	if err := optimizeFontResourcesDict(c, ctx, d, pageNr, rNamePrefix); err != nil {
@@ -983,7 +991,7 @@ func processXObjectResources(c context.Context, ctx *model.Context, obj types.Ob
 	}
 
 	if d == nil {
-		return fmt.Errorf("xObject resource dict is null for page %d pageObj %d", pageNr, pageObjNumber)
+		return nil
 	}
 
 	if err := optimizeXObjectResourcesDict(c, ctx, d, pageNr, pageObjNumber, rNamePrefix, visitedRes); err != nil {
@@ -1040,10 +1048,7 @@ func processExtGStateResources(c context.Context, ctx *model.Context, obj types.
 	}
 
 	if d == nil {
-		if ir, ok := obj.(types.IndirectRef); ok {
-			return fmt.Errorf("resource dict obj#%d is null", ir.ObjectNumber.Value())
-		}
-		return errors.New("resource dict is null")
+		return nil
 	}
 
 	if err := optimizeExtGStateResourcesDict(c, ctx, d, pageNr, pageObjNumber, rNamePrefix, visitedRes); err != nil {
@@ -1109,7 +1114,7 @@ func optimizeResources(c context.Context, ctx *model.Context, resourcesDict type
 }
 
 // Process the resources dictionary for given page number and optimize by removing redundant resources.
-func parseResourcesDict(c context.Context, ctx *model.Context, pageDict types.Dict, pageNr, pageObjNumber int) error {
+func parseResourcesDict(c context.Context, ctx *model.Context, pageDict, inheritedResources types.Dict, pageNr, pageObjNumber int) error {
 	if ctx.Optimize.Cache[pageObjNumber] {
 		return nil
 	}
@@ -1120,13 +1125,16 @@ func parseResourcesDict(c context.Context, ctx *model.Context, pageDict types.Di
 		log.Optimize.Printf("parseResourcesDict begin page: %d, object:%d\n", pageNr+1, pageObjNumber)
 	}
 
-	// Get resources dict for this page.
+	// Get resources dict for this page, falling back to inherited /Resources.
 	d, err := resourcesDictForPageDict(ctx.XRefTable, pageDict, pageObjNumber)
 	if err != nil {
 		return fmt.Errorf("page %d obj#%d: resources dict: %w", pageNr+1, pageObjNumber, err)
 	}
+	if d == nil {
+		d = inheritedResources
+	}
 
-	// dict may be nil for inherited resource dicts.
+	// dict may be nil when neither the page nor its ancestors define /Resources.
 	if d != nil {
 
 		// Optimize image and font resources.
@@ -1143,7 +1151,7 @@ func parseResourcesDict(c context.Context, ctx *model.Context, pageDict types.Di
 	return nil
 }
 
-func parsePageTreeKid(c context.Context, ctx *model.Context, v types.Object, kidNr, pageNr int) (int, error) {
+func parsePageTreeKid(c context.Context, ctx *model.Context, v types.Object, kidNr, pageNr int, inheritedResources types.Dict, visit *model.PageTreeVisit) (int, error) {
 	if err := contextutil.Check(c); err != nil {
 		return 0, err
 	}
@@ -1155,29 +1163,34 @@ func parsePageTreeKid(c context.Context, ctx *model.Context, v types.Object, kid
 	if !ok {
 		return 0, fmt.Errorf("kid %d: expected indirect reference, got %T", kidNr, v)
 	}
+	objNr := ir.ObjectNumber.Value()
+	if err := visit.Enter(objNr); err != nil {
+		return 0, err
+	}
+	defer visit.Leave(objNr)
 
 	d, err := ctx.DereferencePageNodeDict(ir)
 	if err != nil {
-		return 0, fmt.Errorf("kid %d obj#%d: dereference page node: %w", kidNr, ir.ObjectNumber.Value(), err)
+		return 0, fmt.Errorf("kid %d obj#%d: dereference page node: %w", kidNr, objNr, err)
 	}
 
 	pageType, _, err := ctx.DereferenceNameEntry(d, "Type")
 	if err != nil {
-		return 0, fmt.Errorf("kid %d obj#%d: page node Type: %w", kidNr, ir.ObjectNumber.Value(), err)
+		return 0, fmt.Errorf("kid %d obj#%d: page node Type: %w", kidNr, objNr, err)
 	}
-	if pageType.Value() == "Pages" {
-		pageNr, err = parsePagesDict(c, ctx, d, pageNr)
+	if pageType != nil && pageType.Value() == "Pages" {
+		pageNr, err = parsePagesDict(c, ctx, d, pageNr, inheritedResources, visit)
 		if err != nil {
-			return 0, fmt.Errorf("kid %d pages obj#%d: %w", kidNr, ir.ObjectNumber.Value(), err)
+			return 0, fmt.Errorf("kid %d pages obj#%d: %w", kidNr, objNr, err)
 		}
 		return pageNr, nil
 	}
 
 	if err := ctx.DeleteDictEntry(c, d, "PieceInfo"); err != nil {
-		return 0, fmt.Errorf("page %d obj#%d: delete PieceInfo: %w", pageNr+1, ir.ObjectNumber.Value(), err)
+		return 0, fmt.Errorf("page %d obj#%d: delete PieceInfo: %w", pageNr+1, objNr, err)
 	}
 
-	if err = parseResourcesDict(c, ctx, d, pageNr, int(ir.ObjectNumber)); err != nil {
+	if err = parseResourcesDict(c, ctx, d, inheritedResources, pageNr, objNr); err != nil {
 		return 0, err
 	}
 
@@ -1185,7 +1198,7 @@ func parsePageTreeKid(c context.Context, ctx *model.Context, v types.Object, kid
 }
 
 // Iterate over all pages and optimize content & resources.
-func parsePagesDict(c context.Context, ctx *model.Context, pagesDict types.Dict, pageNr int) (int, error) {
+func parsePagesDict(c context.Context, ctx *model.Context, pagesDict types.Dict, pageNr int, inheritedResources types.Dict, visit *model.PageTreeVisit) (int, error) {
 	if err := contextutil.Check(c); err != nil {
 		return 0, err
 	}
@@ -1197,6 +1210,12 @@ func parsePagesDict(c context.Context, ctx *model.Context, pagesDict types.Dict,
 	}
 
 	ctx.Optimize.Cache = map[int]bool{}
+
+	if o, found := pagesDict.Find("Resources"); found {
+		if resDict, err := ctx.DereferenceDict(o); err == nil && resDict != nil {
+			inheritedResources = resDict
+		}
+	}
 
 	// Iterate over page tree.
 	o, found := pagesDict.Find("Kids")
@@ -1213,7 +1232,7 @@ func parsePagesDict(c context.Context, ctx *model.Context, pagesDict types.Dict,
 	}
 
 	for i, v := range kids {
-		pageNr, err = parsePageTreeKid(c, ctx, v, i+1, pageNr)
+		pageNr, err = parsePageTreeKid(c, ctx, v, i+1, pageNr, inheritedResources, visit)
 		if err != nil {
 			return 0, err
 		}
@@ -1394,11 +1413,17 @@ func optimizeFontAndImages(c context.Context, ctx *model.Context) error {
 	if err != nil {
 		return fmt.Errorf("page tree root: %w", err)
 	}
+	if indRefPages == nil {
+		return nil
+	}
 
 	// Dereference and get a reference to the page tree root dict.
 	pageTreeRootDict, err := ctx.XRefTable.DereferenceDict(*indRefPages)
 	if err != nil {
 		return fmt.Errorf("page tree root obj#%d: dereference dict: %w", indRefPages.ObjectNumber.Value(), err)
+	}
+	if pageTreeRootDict == nil {
+		return nil
 	}
 
 	// Prepare optimization environment.
@@ -1407,7 +1432,12 @@ func optimizeFontAndImages(c context.Context, ctx *model.Context) error {
 	ctx.Optimize.FormResourceCache = map[int]types.IntSet{}
 
 	// Iterate over page dicts and optimize resources.
-	_, err = parsePagesDict(c, ctx, pageTreeRootDict, 0)
+	visit := model.NewPageTreeVisit()
+	if err := visit.Enter(indRefPages.ObjectNumber.Value()); err != nil {
+		return fmt.Errorf("page tree: %w", err)
+	}
+	defer visit.Leave(indRefPages.ObjectNumber.Value())
+	_, err = parsePagesDict(c, ctx, pageTreeRootDict, 0, nil, visit)
 	if err != nil {
 		return fmt.Errorf("page tree: %w", err)
 	}

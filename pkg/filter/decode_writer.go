@@ -42,14 +42,15 @@ func (f flate) decodeTo(source io.Reader, destination io.Writer, rejectTruncated
 	tracking := zlibErrorTrackingReader{r: rc}
 	// The reader pool is reused only after successful decoding.
 	defer func() { _ = ReleaseZlibReader(rc, err == nil && tracking.err == nil) }()
+	limit := f.decodeLimit(-1)
 	predictor, found := f.parms["Predictor"]
 	if !found || predictor == PredictorNo {
 		var decoded io.Reader = &tracking
-		if f.maxDecodeBytes < maxInt64 {
-			decoded = io.LimitReader(decoded, f.maxDecodeBytes+1)
+		if limit >= 0 && limit < maxInt64 {
+			decoded = io.LimitReader(decoded, limit+1)
 		}
 		total, err = io.CopyBuffer(destination, decoded, make([]byte, 32<<10))
-		if total > f.maxDecodeBytes {
+		if limit >= 0 && total > limit {
 			err = ErrDecodeLimitExceeded
 		}
 		if errors.Is(err, io.ErrUnexpectedEOF) {
@@ -73,7 +74,7 @@ func (f flate) decodeTo(source io.Reader, destination io.Writer, rejectTruncated
 	if err != nil {
 		return 0, err
 	}
-	if int64(rowLen) > f.maxDecodeBytes {
+	if limit >= 0 && int64(rowLen) > limit {
 		return 0, ErrDecodeLimitExceeded
 	}
 	current, previous := make([]byte, rowLen), make([]byte, rowLen)
@@ -100,7 +101,7 @@ func (f flate) decodeTo(source io.Reader, destination io.Writer, rejectTruncated
 		if e != nil {
 			return total, e
 		}
-		if int64(len(decoded)) > f.maxDecodeBytes-total {
+		if limit >= 0 && int64(len(decoded)) > limit-total {
 			return total, ErrDecodeLimitExceeded
 		}
 		written, e := destination.Write(decoded)
